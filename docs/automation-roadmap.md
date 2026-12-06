@@ -59,6 +59,26 @@ Reference material:
     - Personal accounts are deleted with `DELETE /user/{id}` plus the account password.
     - Custodial patients that have data must be deleted as users. Removing them from the clinic leaves an orphaned account that still holds the data.
   - Check once on qa2 that a member clinician can delete a clinic's custodial patient through `DELETE /user/{id}`.
+  - **Progress, 2026-12-05.**
+    - **Verified on qa2:**
+      - Any clinician, admin or member, gets custodian, view, upload and note permissions on the clinic's custodial patients. The permissions arrive 0.5 to 1 s after the patient is created, and calls made before then get 401/403.
+      - `DELETE /auth/user/{id}` then removes the patient, with or without data. The clinic stops listing the patient within 5 s.
+      - Uploading data needs an explicit `deduplicator` on the upload record, or the data service answers HTTP 500.
+    - **Added:**
+      - `utilities/tidepool-api.ts`: an API client. It logs in with `POST /auth/login`, lists clinics, creates custodial patients, waits for permissions, uploads data in chunks and deletes users.
+      - `tests/fixtures/test-data.ts`: the `testData` and `clinicianApi` fixtures, available on the shared `test`. `createCustodialPatient`, `uploadData` and `trackPatientsCreatedBy(page)` all register patients, and teardown deletes every one of them, pass or fail.
+      - `ClinicianDashboardPage.openPatientByName`: strict, with no fallback. `expectPatientListed` retries the search until the patient appears.
+    - **Converted:**
+      - Clinician-AddAndDeletePatient now tracks the patient it creates through the UI, so Member workspaces no longer leak one per run, and it uses a unique MRN. Before this change, Member Clinic (Base) on qa2 held 34 leaked "New Patient…" patients.
+      - Clinician-EditCustodialProfile creates its own patient instead of editing the shared "Custodial Patient" in all 8 workspaces at once.
+    - **Open issue:** in a Member workspace, AddAndDeletePatient's renamed patient sometimes never appears in the patient-list search (it failed 1 of 3 runs, even with 30 s of retries).
+      - A rename saved only to the patient's profile (`PUT /metadata/{id}/profile`) never reached the clinic's list within 90 s in either workspace. So the UI must update the clinic record through a second request, and in the failed run that update apparently didn't take effect.
+      - Next step: capture the save's network calls in a failing run.
+    - **Still to do:**
+      - Fixtures for throwaway clinics, so EditClinicDetails stops renaming the shared workspaces.
+      - Convert FilterPatientsByName, which depends on the shared "Filter Patient A/B" patients and on both appearing on page 1.
+      - Move the specs that edit the shared personal and claimed accounts into a serial project.
+      - Write a one-off sweep for the leftovers already on qa2.
 - [ ] **Remove silent fallbacks and empty catches.**
   - `findAndAccessPatientByPartialName` falls back to any patient.
   - `navigateTo` in `clinic-helpers.ts` has an empty catch.

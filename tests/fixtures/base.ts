@@ -12,6 +12,11 @@ import {
 } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {
+  testDataFixtureDefinitions,
+  type TestDataFixtures,
+  type TestDataWorkerFixtures,
+} from './test-data';
 
 // Define the custom fixtures interface
 interface CustomFixtures {
@@ -38,15 +43,17 @@ interface DetailStep {
   skip<T>(title: string, body: StepBody<T>): Promise<T>;
 }
 type ExtendedTest = TestType<
-  PlaywrightTestArgs & PlaywrightTestOptions & CustomFixtures,
-  PlaywrightWorkerArgs & PlaywrightWorkerOptions
+  PlaywrightTestArgs & PlaywrightTestOptions & CustomFixtures & TestDataFixtures,
+  PlaywrightWorkerArgs & PlaywrightWorkerOptions & TestDataWorkerFixtures
 > & {
   step: DetailStep;
   stepNoScreenshot<T>(title: string, body: StepBody<T>, options?: StepDetailOptions): Promise<T>;
   cleanupStep<T>(title: string, body: StepBody<T>, options?: StepDetailOptions): Promise<T>;
 };
 
-export const test = base.extend<CustomFixtures>({
+export const test = base.extend<CustomFixtures & TestDataFixtures, TestDataWorkerFixtures>({
+  // Throwaway API-created test data (patients) with guaranteed teardown. See ./test-data.ts.
+  ...testDataFixtureDefinitions,
   page: async ({ page }, use, testInfo) => {
     const modifiedTestInfo = testInfo;
     modifiedTestInfo.snapshotSuffix = '';
