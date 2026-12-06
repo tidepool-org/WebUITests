@@ -98,7 +98,7 @@ Reference material:
         - AccountSettings-Claimed-EditEmail uses its own claimed account too. Submitting a new email leaves a pending "update email" step on the account until the verification link is followed, and that step blocks every sign-in. On 2026-12-06 it locked the static claimed account out of global setup. It was unlocked by signing in and submitting the account's current email.
         - Clinician-FilterPatientsByName now tracks the two patients it creates, so teardown deletes them. Before, every run left "Filter Patient A" and "B" in all 8 workspaces.
       - **Found along the way:**
-        - Both Account Settings claimed specs already failed on qa2, with the old accounts as well: Account Settings was redesigned and now edits through an "Edit Personal Details" dialog. EditFullName's conversion can't be confirmed past step 2 until `AccountSettingsPage` is updated.
+        - Both Account Settings claimed specs already failed on qa2, with the old accounts as well: Account Settings was redesigned and now edits through an "Edit Personal Details" dialog. Fixed the same day: EditFullName now uses `AccountProfilePage`, which the lifecycle specs already had for the dialog, and the old `AccountSettingsPage` is deleted. Account Settings navigation now confirms the page by its Edit Personal Details button. EditFullName passes on qa2.
         - The patient Profile navigation confirms the page by its Edit button, which a shared member never has, so for shared members it always fell through to the fallback chain. The converted spec opens the profile by URL instead.
         - `page.waitForResponse` has no time limit of its own in a test, so a wait for a request that never comes ends only at the test timeout. Give each one a `timeout`.
         - The Edit Workspace Details units radios are hidden behind an icon, so a forced `check()` can leave them unchanged. `ClinicCreationPage.selectBloodGlucoseUnit` clicks the label and asserts the result.
@@ -109,7 +109,7 @@ Reference material:
     - **Still to do:**
       - Convert FilterPatientsByName, which depends on the shared "Filter Patient A/B" patients and on both appearing on page 1.
       - Convert Personal-EditProfileDetails to a throwaway personal account.
-      - Update `AccountSettingsPage` for the redesigned Account Settings, then confirm AccountSettings-Claimed-EditFullName.
+      - ~~Update `AccountSettingsPage` for the redesigned Account Settings, then confirm AccountSettings-Claimed-EditFullName.~~ Done 2026-12-06.
       - Write a one-off sweep for the leftovers already on qa2.
 - [ ] **Remove silent fallbacks and empty catches.**
   - `findAndAccessPatientByPartialName` falls back to any patient.
@@ -188,6 +188,14 @@ Reference material:
     - Calculate expected stats from the seed instead of hard-coding them.
     - Assert values rather than screenshots.
     - Delete the current spec once the rebuilt one lands.
+  - **Minimum data (worked out 2026-12-06 from blip and viz):**
+    - Basics covers the 14 days ending at the most recent datum, not today, so data uploaded once keeps working.
+    - Basics opens by default only when the most recent datum comes from a device tagged `insulin-pump`. CGM-only data opens Trends.
+    - Each section needs its own data type in those 14 days: boluses (Bolusing), fingersticks (BG readings) and basals (for the Total Insulin stat).
+    - The site-change test needs Tandem: only Tandem labels the two sources "Cannula Fill" and "Tubing Fill". It needs at least two cannula fills and two tubing fills, because a day shows "days since" only when there is an earlier change. The chosen source is saved in the patient's settings, so the test changes the account.
+    - The stats toggle needs both CGM and fingerstick data. With one BG source it is disabled.
+    - The expected numbers (71% / 90% in range, 14.7 U basal) came from a dataset nobody has now, so any new data means new expected values.
+    - Two weeks of one Tandem pump with its CGM, plus fingersticks, is about 4,000 to 8,000 records (a few MB). That uploads in seconds, once per environment, outside the tests.
 
 ## Phase 1: Coverage that needs no new infrastructure
 
