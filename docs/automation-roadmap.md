@@ -91,9 +91,16 @@ Reference material:
   - Open a PR or issue on the blip repo that lists exactly which elements need test IDs: charts, stat tiles, date arrows, table rows and so on. Build the list from the `TODO(testid)` markers.
   - Until that merges, work around it with role and text locators, keeping CSS selectors narrow and marked.
 - [ ] **Test email and accounts.**
-  - The repo already generates `webuiautomation+…@tidepool.org` aliases for the patients and accounts it creates, and the IMAP reader logs in with `NEW_ACCOUNT_USERNAME`.
-  - The claimed Edit Email test sends to `qa+ClaimedEmailEdit@tidepool.org` instead. Confirm both addresses deliver to the inbox the reader opens, or switch that test to a `webuiautomation+` alias.
-  - Set up the same accounts in qa1 to qa5 and record them in an environment matrix. Never store credentials in the repo.
+  - **Decision (2026-12-05).** All test accounts and test email move to the `webuiautomation@tidepool.org` mailbox, using `+alias` addresses. That mailbox exists so automation doesn't spam the QA team's `qa@tidepool.org` inbox.
+  - **Today:**
+    - The static accounts still use `qa+uiauto-*@tidepool.org` (personal, claimed, shared member, clinician).
+    - Claimed-EditEmail sends to `qa+ClaimedEmailEdit@tidepool.org`.
+    - Generated patients and accounts already use `webuiautomation+…` aliases.
+  - **Parallel editing: more accounts, not serial runs.** A serial project doesn't stop overlap: CI splits tests across 4 machines running at the same time, and separate pipelines can run at once. It also gets slower as tests are added. Instead:
+    - **Personal:** create a fresh account per worker or test through the API (`POST /auth/user`, then profile and terms), and delete it at teardown with `DELETE /auth/user/{id}` and its password.
+    - **Claimed:** claiming goes through an emailed invite, so keep a small pool, one per parallel slot (CI is 4 shards × 2 workers = 8 per environment). Each test takes the account for its slot. Also check whether a personal account shared with the clinic is close enough for the profile-edit tests.
+    - **Shared member and clinician:** one static account each per environment. Clinicians can't be deleted, and clinics and patients are already throwaway.
+  - Since the email is the login, migrating means creating new `webuiautomation+` accounts. Do that together with the pool work, in qa1 to qa5, and record them in an environment matrix. Credentials stay in CI and `.env` secrets, never in the repo.
 - [ ] **Simple seeded data.**
   - **This repo is public for now.** Commit only synthetic data, or data whose source has agreed to it.
     - The DiaDataApp Loop patient (tobias) comes from an internal employee who has agreed, so it can be used.
