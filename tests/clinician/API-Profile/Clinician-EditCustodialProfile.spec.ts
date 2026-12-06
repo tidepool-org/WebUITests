@@ -17,7 +17,9 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
     const updateMRN = Array.from({ length: 15 }, () =>
       Math.floor(Math.random() * 10).toString(),
     ).join('');
-    const updateEmail = `webuiautomation+updatedprofile${Math.floor(Math.random() * 10000)}@tidepool.org`; // must be lowercase to pass email validation
+    // Timestamp-based so it can't collide with an address a leftover patient already holds.
+    // Must be lowercase to pass email validation.
+    const updateEmail = `webuiautomation+updatedprofile${Date.now()}${Math.floor(Math.random() * 1000)}@tidepool.org`;
 
     // API Test cases require this to capture network activity
     let api: ReturnType<typeof createNetworkHelper>;

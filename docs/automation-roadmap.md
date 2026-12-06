@@ -71,9 +71,11 @@ Reference material:
     - **Converted:**
       - Clinician-AddAndDeletePatient now tracks the patient it creates through the UI, so Member workspaces no longer leak one per run, and it uses a unique MRN. Before this change, Member Clinic (Base) on qa2 held 34 leaked "New Patient…" patients.
       - Clinician-EditCustodialProfile creates its own patient instead of editing the shared "Custodial Patient" in all 8 workspaces at once.
-    - **Open issue:** in a Member workspace, AddAndDeletePatient's renamed patient sometimes never appears in the patient-list search (it failed 1 of 3 runs, even with 30 s of retries).
-      - A rename saved only to the patient's profile (`PUT /metadata/{id}/profile`) never reached the clinic's list within 90 s in either workspace. So the UI must update the clinic record through a second request, and in the failed run that update apparently didn't take effect.
-      - Next step: capture the save's network calls in a failing run.
+    - **Open issue:** in a Member workspace, AddAndDeletePatient's renamed patient sometimes never appears in the patient-list search. It failed 1 of 3 runs, even with 30 s of retries; 7 runs since have passed.
+      - **What the traces show.** The test saves its edit straight to the clinic record (`PUT /v1/clinics/{id}/patients/{id}` → 200). The patient list searches on the server, so a rename that saved would show up at once. The list's refresh icon makes the same request as a new search (`ClinicPatients.js` `handleRefreshPatients`), so neither refreshing nor retrying helps when the save didn't take effect.
+      - **Related behaviour.** The patient profile page writes to the patient's own profile, and also to the clinic record when a clinic is selected (`patientprofile.js:136-139`). A rename saved only to the profile never reaches the clinic list; clinic-worker syncs clinic → profile, not the other way.
+      - **One suspected cause, removed.** The update email used a random 0–9999 suffix, and 141 of those addresses are already held by leftover patients. That gave a ~1.4% chance of an email clash per run. The suffix is now timestamp-based in both specs.
+      - **Next step.** If it happens again, keep the trace. Consider setting `trace: 'retain-on-failure'` in CI; `on-first-retry` loses the failing attempt whenever the retry passes.
     - **Still to do:**
       - Fixtures for throwaway clinics, so EditClinicDetails stops renaming the shared workspaces.
       - Convert FilterPatientsByName, which depends on the shared "Filter Patient A/B" patients and on both appearing on page 1.
