@@ -1,4 +1,7 @@
-import { test } from '../../fixtures/base';
+import { expect, test } from '../../fixtures/base';
+import { hasServerAccess, type ClaimedAccount } from '../../fixtures/test-data';
+import env from '../../../utilities/env';
+import ClinicianDashboardPage from '../../../page-objects/clinician/ClinicianDashboardPage';
 import { test as patientTest } from '../../fixtures/patient-helpers';
 import { test as accountTest } from '../../fixtures/account-helpers';
 import { test as clinicTest } from '../../fixtures/clinic-helpers';
@@ -8,15 +11,23 @@ import { AccountSettingsPage } from '../../../page-objects/account/AccountSettin
 import { ProfilePage } from '../../../page-objects/patient/ProfilePage';
 
 const CUSTODIAL_WORKSPACE = 'AdminClinicBase';
-const CLAIMED_PATIENT_SEARCH = 'Claimed Patient';
+
+// Each run creates its own claimed account in Admin Clinic (Base) and shares it with the static
+// shared member, so runs can't interfere with each other or with the static claimed account.
+test.use({ storageState: { cookies: [], origins: [] } });
 
 test.describe('Claimed Account Settings edit (Full Name only) updates Profile endpoint and visually updates for user, clinic, and shared member', () => {
   test.setTimeout(120000); // 2 minute timeout for multi-phase test
+  test.skip(
+    !hasServerAccess(),
+    'Creating a claimed account needs the server secret for the target environment',
+  );
 
   let api: ReturnType<typeof createNetworkHelper>;
   let putCapture: any;
   let newName: string; // Declare at test level scope
   let saveTimestamp: number; // Timestamp just before save — anchors PUT/GET lookups
+  let claimed: ClaimedAccount;
 
   test(
     'Account Settings - Claimed - Edit Full Name',
@@ -32,21 +43,26 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
         TEST_TAGS.API_PROFILE,
       ]),
     },
-    async ({ page }) => {
+    async ({ page, testData }) => {
       // ========== PHASE 1: CLAIMED USER EDITS PROFILE ==========
 
-      // Step 1: Log in to clinician account and setup network capture
+      // Step 1: Create a claimed account shared with the shared member, then log in as it
       await test.step(
         'Given claimed account has been logged in',
         async () => {
+          claimed = await testData.createClaimedAccount(CUSTODIAL_WORKSPACE);
+          await testData.shareWith(claimed, {
+            username: env.SHARED_USERNAME,
+            password: env.SHARED_PASSWORD,
+          });
           api = createNetworkHelper(page);
           await api.startCapture();
-          await page.goto('/data');
+          await testData.signIn(page, claimed);
           await patientTest.patient.setup(page);
         },
         {
           detail:
-            'Log in to Tidepool Web using the automated claimed patient account credentials stored in 1Password as "UI Auto Claimed Patient".',
+            'Through the API, add a patient with a unique email to Admin Clinic (Base), claim the account, and share its data with the automated shared member account. Then log in to Tidepool Web as the claimed account. The account is deleted when the test ends.',
         },
       );
 
@@ -178,16 +194,16 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
         async () => {
           sharedNavTimestamp = Date.now();
           await accountTest.account.switchUser('shared', page);
-          await page.goto('/data');
-          await patientTest.patient.setup(page);
-          // Wait a moment for the page to stabilize after user switch
-          await page.waitForTimeout(500);
-          // Navigate directly to Profile in the same step to avoid redundancy
-          await patientTest.patient.navigateTo('Profile', page);
+          // The shared member can see several claimed accounts, so open this one's profile by id,
+          // once the switched session has signed in (signing in lands on the patient list).
+          await page.goto('/');
+          await page.waitForURL(/\/patients/);
+          await page.goto(`/patients/${claimed.id}/profile`);
+          await expect(page.getByText(newName).first()).toBeVisible();
         },
         {
           detail:
-            'Log in as the automated shared member account credentials stored in 1Password as "UI Auto Shared Member" and open the claimed user Profile page.',
+            'Log in as the automated shared member account (1Password: "UI Auto Shared Member") and open the claimed account\'s Profile page. It shows the new name.',
         },
       );
 
@@ -250,14 +266,15 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
       await test.step(
         'And user accesses the claimed patient modified by producer test',
         async () => {
-          await clinicTest.clinician.findAndAccessPatientByPartialName(
-            CLAIMED_PATIENT_SEARCH,
-            page,
-          );
+          // The clinic's patient list keeps the name the clinic gave the patient.
+          await new ClinicianDashboardPage(page).openPatientByName(claimed.fullName);
           // Navigate directly to Profile in the same step to avoid redundancy
           await clinicTest.clinician.navigateTo('Profile', page);
         },
-        { detail: 'Search for the claimed patient by name and open their Profile page.' },
+        {
+          detail:
+            'Search the patient list for the claimed patient by the name the clinic gave it, and open their Profile page.',
+        },
       );
 
       // Step 15: Validate clinician sees updated profile data

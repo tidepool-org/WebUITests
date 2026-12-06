@@ -3,7 +3,7 @@ import { test as patientTest } from '../../fixtures/patient-helpers';
 import { TEST_TAGS, createValidatedTags } from '../../fixtures/test-tags';
 import LoginPage from '../../../page-objects/LoginPage';
 import { getLatestKeycloakVerificationLink } from '../../../utilities/mail';
-import env from '../../../utilities/env';
+import { hasServerAccess, type ClaimedAccount } from '../../fixtures/test-data';
 
 /**
  * Account Settings - Claimed - Edit Email
@@ -15,8 +15,12 @@ import env from '../../../utilities/env';
  *
  * FIRST INCREMENT (validating the IMAP mail reader): we stop once the verification email
  * is received and its action-token link is extracted — we do NOT click the link, so the
- * account's email (its login identity) is left unchanged and no revert is needed. Once the
- * reader is confirmed, a follow-up will click the link, assert the change, and revert.
+ * account's email (its login identity) is left unchanged. Once the reader is confirmed, a
+ * follow-up will click the link and assert the change.
+ *
+ * The test uses its own claimed account, deleted when it ends. Submitting the new email leaves a
+ * pending "update email" step on the account until the link is followed, and that step blocks
+ * every later sign-in (on 2026-12-06 it locked the static claimed account out of global setup).
  *
  * Flow (confirmed against qa2 on 2026-09-14):
  *   /profile → "Edit Personal Details" (opens dialog) → "Update Email" → Keycloak
@@ -27,7 +31,14 @@ import env from '../../../utilities/env';
 
 const NEW_EMAIL = 'qa+ClaimedEmailEdit@tidepool.org'; // a plus-alias that delivers to the QA mailbox
 
+test.use({ storageState: { cookies: [], origins: [] } });
+
 test.describe('Account Settings - Claimed - Edit Email', () => {
+  test.skip(
+    !hasServerAccess(),
+    'Creating a claimed account needs the server secret for the target environment',
+  );
+
   test(
     'Account Settings - Claimed - Edit Email',
     {
@@ -39,14 +50,16 @@ test.describe('Account Settings - Claimed - Edit Email', () => {
         TEST_TAGS.API_PROFILE,
       ]),
     },
-    async ({ page }) => {
+    async ({ page, testData }) => {
       // The mail reader polls the inbox for up to ~90s while Keycloak's verification email
       // is delivered, so this test needs more than the 60s default.
       test.setTimeout(150_000);
       const login = new LoginPage(page);
+      let claimed: ClaimedAccount;
 
       await test.step('Given the claimed account is logged in', async () => {
-        await page.goto('/data');
+        claimed = await testData.createClaimedAccount('AdminClinicBase');
+        await testData.signIn(page, claimed);
         await patientTest.patient.setup(page);
       });
 
@@ -62,11 +75,11 @@ test.describe('Account Settings - Claimed - Edit Email', () => {
         // AIA UPDATE_EMAIL re-prompts for credentials. Handle either a username-first page
         // or a password-only page, reusing the same #kc-login submit as normal login.
         if (await login.usernameInput.isVisible({ timeout: 15000 }).catch(() => false)) {
-          await login.usernameInput.fill(env.CLAIMED_USERNAME);
+          await login.usernameInput.fill(claimed.email);
           await login.submitButton.click();
         }
         if (await login.passwordInput.isVisible({ timeout: 15000 }).catch(() => false)) {
-          await login.passwordInput.fill(env.CLAIMED_PASSWORD);
+          await login.passwordInput.fill(claimed.password);
           await login.submitButton.click();
         }
       });
@@ -84,7 +97,7 @@ test.describe('Account Settings - Claimed - Edit Email', () => {
           sinceMinutes: 10,
           timeoutMs: 90_000, // Keycloak mail can take a little while
         });
-        // eslint-disable-next-line no-console
+
         console.log(`✅ Verification link for ${NEW_EMAIL}:\n   ${link}`);
         if (!/^https?:\/\//.test(link)) {
           throw new Error(`Expected an http(s) verification link, got: ${link}`);

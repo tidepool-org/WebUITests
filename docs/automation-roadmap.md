@@ -88,10 +88,28 @@ Reference material:
     - **Flakes fixed along the way:**
       - The Add Patient dialog sometimes lost the typed birthdate, which left "Add Patient" disabled. Each field is now refilled until its value sticks.
       - AddAndDeletePatient runs 55–63 s because of fixed sleeps in `searchForPatient` and `closeBringDataDialog`. It now has CI's 120 s budget locally too, until those sleeps are replaced.
+    - **Claimed accounts and clinic details (2026-12-06).**
+      - **Throwaway claimed accounts:** `createClaimedAccount(workspace)`. The clinician adds a custodial patient with a unique email, and the account is claimed through the API with a password and the recorded birthday, the same request the emailed link makes. Then it accepts the terms once in a browser. The result matches an account claimed by email: patient role, verified, and the clinic keeps view, upload and note. This replaces the planned pool of claimed accounts. `shareWith(account, login)` shares an account's data with another one through the app's invite.
+      - **Teardown order is now patients, accounts, clinics,** so a throwaway clinic that holds a claimed account can still be deleted.
+      - **Deleting an account leaves its shares behind.** `DELETE /auth/user/{id}`, and `DELETE /v1/users/{id}` as orca-remix uses it, remove the login and the clinic links but not the data shares the account granted, nor its profile. The people it shared with still listed it 25 minutes later and could read its profile. Teardown now removes every share first, and the account script removes any shares the shared member still holds to deleted accounts. Worth raising with the backend team.
+      - **Converted:**
+        - Clinician-EditClinicDetails: the admin test edits a throwaway clinic and checks the saved clinic record through the API. The member test only reads Member Clinic (Base). blip shows the Edit button to admins regardless of plan (`clinicadmin.js`, `isClinicAdmin`), so the 8-workspace fan-out became 2 tests. Linked to DPFR-67.
+        - Claimed-EditProfileDetailsAccessConfirm and AccountSettings-Claimed-EditFullName create their own claimed account in Admin Clinic (Base) and share it with the static shared member. The shared member opens it by id; the clinician opens it by its unique name.
+        - AccountSettings-Claimed-EditEmail uses its own claimed account too. Submitting a new email leaves a pending "update email" step on the account until the verification link is followed, and that step blocks every sign-in. On 2026-12-06 it locked the static claimed account out of global setup. It was unlocked by signing in and submitting the account's current email.
+        - Clinician-FilterPatientsByName now tracks the two patients it creates, so teardown deletes them. Before, every run left "Filter Patient A" and "B" in all 8 workspaces.
+      - **Found along the way:**
+        - Both Account Settings claimed specs already failed on qa2, with the old accounts as well: Account Settings was redesigned and now edits through an "Edit Personal Details" dialog. EditFullName's conversion can't be confirmed past step 2 until `AccountSettingsPage` is updated.
+        - The patient Profile navigation confirms the page by its Edit button, which a shared member never has, so for shared members it always fell through to the fallback chain. The converted spec opens the profile by URL instead.
+        - `page.waitForResponse` has no time limit of its own in a test, so a wait for a request that never comes ends only at the test timeout. Give each one a `timeout`.
+        - The Edit Workspace Details units radios are hidden behind an icon, so a forced `check()` can leave them unchanged. `ClinicCreationPage.selectBloodGlucoseUnit` clicks the label and asserts the result.
+        - The Add Patient form capitalises the MRN as it is typed. The refill-until-it-sticks check from the previous commit compared exact values, so it broke FilterPatientsByName, whose MRNs contain letters. Fixed.
+      - **Full run on qa2 with the new accounts (2026-12-06, 4 workers):** 28 passed, 17 failed. Then FilterPatientsByName (8) passed after the MRN fix. The rest:
+        - Expected: Patient-DisplayFunctionality (5; the new personal account has no data), AccountSettings-Claimed-EditFullName (redesign), AccountSettings-Claimed-EditEmail (needs the mailbox's IMAP login, which isn't in `.env`).
+        - AddAndDeletePatient's renamed patient didn't appear in the list in 2 of 8 workspaces, one of them Admin Clinic (Professional). So the open rename issue above isn't specific to member workspaces.
     - **Still to do:**
-      - Convert EditClinicDetails to a throwaway clinic (`createClinic`), so it stops renaming the shared workspaces.
       - Convert FilterPatientsByName, which depends on the shared "Filter Patient A/B" patients and on both appearing on page 1.
-      - Move the specs that edit the shared personal and claimed accounts into a serial project.
+      - Convert Personal-EditProfileDetails to a throwaway personal account.
+      - Update `AccountSettingsPage` for the redesigned Account Settings, then confirm AccountSettings-Claimed-EditFullName.
       - Write a one-off sweep for the leftovers already on qa2.
 - [ ] **Remove silent fallbacks and empty catches.**
   - `findAndAccessPatientByPartialName` falls back to any patient.
@@ -104,15 +122,25 @@ Reference material:
   - Until that merges, work around it with role and text locators, keeping CSS selectors narrow and marked.
 - [ ] **Test email and accounts.**
   - **Decision (2026-12-05).** All test accounts and test email move to the `webuiautomation@tidepool.org` mailbox, using `+alias` addresses. That mailbox exists so automation doesn't spam the QA team's `qa@tidepool.org` inbox.
-  - **Today:**
-    - The static accounts still use `qa+uiauto-*@tidepool.org` (personal, claimed, shared member, clinician).
-    - Claimed-EditEmail sends to `qa+ClaimedEmailEdit@tidepool.org`.
-    - Generated patients and accounts already use `webuiautomation+…` aliases.
+  - **Done (2026-12-06): new static accounts in qa1 to qa5.** `npm run provision-accounts` (`scripts/provision-test-accounts.ts`) creates or repairs them with the server secret and writes each environment's logins to `.env` as `<ENV>_<ROLE>_USERNAME` and `_PASSWORD`. `utilities/env.ts` reads those first and falls back to the unprefixed names. Safe to re-run; a second run changes nothing.
+
+    | Role | Account | What it has in each environment |
+    | --- | --- | --- |
+    | CLINICIAN | `webuiautomation+uiauto-clinicadmin@tidepool.org` | Admin of Admin Clinic (Base, Essential, Professional, Enterprise); member of the four Member clinics. Each plan matches its name. |
+    | CLINIC_OWNER | `webuiautomation+uiauto-clinicowner@tidepool.org` | Admin of the four Member clinics. Replaces `scott+uiauto-clinicadmin2@`. No test signs in as it. |
+    | PERSONAL | `webuiautomation+uiauto-personal@tidepool.org` | Profile only; no data yet. |
+    | CLAIMED | `webuiautomation+uiauto-claimed@tidepool.org` | "Claimed Patient" in Admin Clinic (Base), claimed, sharing view and notes with SHARED. |
+    | SHARED | `webuiautomation+uiauto-sharedmember@tidepool.org` | No diabetes profile; sees CLAIMED's data. |
+
+    - **qa2 and qa3 share user accounts:** same users and passwords, but separate clinics, profiles and shares. So each role has one password in every environment, and on qa3 the claimed account joins Admin Clinic (Base) through the clinic's share code.
+    - **Still on the old accounts:** CI, until CircleCI has the new values, either per environment (`QA2_CLINICIAN_USERNAME`, …) or unprefixed. The `qa+uiauto-*` accounts are untouched, so CI keeps working meanwhile.
+    - Claimed-EditEmail still sends to `qa+ClaimedEmailEdit@tidepool.org`. Moving it needs the webuiautomation mailbox's IMAP app password.
+    - The personal account has no data, so Patient-DisplayFunctionality, already failing, still fails until it moves to seeded data.
   - **Parallel editing: more accounts, not serial runs.** A serial project doesn't stop overlap: CI splits tests across 4 machines running at the same time, and separate pipelines can run at once. It also gets slower as tests are added. Instead:
     - **Personal:** create a fresh account per worker or test through the API (`POST /auth/user`, then profile and terms), and delete it at teardown with `DELETE /auth/user/{id}` and its password.
-    - **Claimed:** claiming goes through an emailed invite, so keep a small pool, one per parallel slot (CI is 4 shards × 2 workers = 8 per environment). Each test takes the account for its slot. Also check whether a personal account shared with the clinic is close enough for the profile-edit tests.
+    - **Claimed:** ~~keep a small pool, one per parallel slot~~. Not needed: claimed accounts can be created per test through the API (`createClaimedAccount`, 2026-12-06).
     - **Shared member and clinician:** one static account each per environment. Clinicians can't be deleted, and clinics and patients are already throwaway.
-  - Since the email is the login, migrating means creating new `webuiautomation+` accounts. Do that together with the pool work, in qa1 to qa5, and record them in an environment matrix. Credentials stay in CI and `.env` secrets, never in the repo.
+  - Since the email is the login, migrating meant creating new `webuiautomation+` accounts (done; see the table above). Credentials stay in CI and `.env` secrets, never in the repo.
 - [ ] **Simple seeded data.**
   - **This repo is public for now.** Commit only synthetic data, or data whose source has agreed to it.
     - The DiaDataApp Loop patient (tobias) comes from an internal employee who has agreed, so it can be used.

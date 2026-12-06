@@ -106,20 +106,21 @@ class ClinicianDashboardPage {
     await this.addPatientDialog.waitFor({ state: 'visible' });
     await this.fillAndConfirm(this.addPatientDialog_fullNameInput, name);
     await this.fillAndConfirm(this.addPatientDialog_birthdateInput, birthdate);
-    await this.fillAndConfirm(this.addPatientDialog_mrnInput, mrn);
+    // The form capitalises the MRN as it is typed (blip PatientForm.js).
+    await this.fillAndConfirm(this.addPatientDialog_mrnInput, mrn, mrn.toUpperCase());
     await this.fillAndConfirm(this.addPatientDialog_emailInput, email);
   }
 
   /**
    * Fill an input and confirm the value stuck, refilling until it does. The masked birthdate
    * field sometimes drops what was typed while the dialog is still settling, which left
-   * "Add Patient" disabled.
+   * "Add Patient" disabled. `shown` is the value the field displays, if it reformats input.
    */
-  private async fillAndConfirm(input: Locator, value: string): Promise<void> {
+  private async fillAndConfirm(input: Locator, value: string, shown = value): Promise<void> {
     await expect(async () => {
       await input.fill(value);
-      await expect(input).toHaveValue(value, { timeout: 1_000 });
-    }, `input to keep the value "${value}"`).toPass({ timeout: 10_000 });
+      await expect(input).toHaveValue(shown, { timeout: 1_000 });
+    }, `input to keep the value "${shown}"`).toPass({ timeout: 10_000 });
   }
 
   /**

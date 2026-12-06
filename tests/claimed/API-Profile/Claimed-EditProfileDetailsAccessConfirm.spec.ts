@@ -6,11 +6,22 @@ import { createNetworkHelper } from '../../fixtures/network-helpers';
 import { TEST_TAGS, createValidatedTags } from '../../fixtures/test-tags';
 import { getProfileMetadataSchema } from '../../../endpoint-schema/profile-endpoints';
 import { ProfilePage } from '../../../page-objects/patient/ProfilePage';
+import ClinicianDashboardPage from '../../../page-objects/clinician/ClinicianDashboardPage';
+import { hasServerAccess, type ClaimedAccount } from '../../fixtures/test-data';
+import env from '../../../utilities/env';
 
 const CUSTODIAL_WORKSPACE = 'AdminClinicBase';
-const CLAIMED_PATIENT_SEARCH = 'Claimed Patient';
+
+// Each run creates its own claimed account in Admin Clinic (Base) and shares it with the static
+// shared member, so runs can't interfere with each other or with the static claimed account.
+test.use({ storageState: { cookies: [], origins: [] } });
 
 test.describe('Comprehensive Profile Access Test: Edit as Claimed, View as Shared and Clinician', () => {
+  test.skip(
+    !hasServerAccess(),
+    'Creating a claimed account needs the server secret for the target environment',
+  );
+
   test(
     'Claimed - Edit Profile Details with Access Confirmation',
     {
@@ -25,9 +36,10 @@ test.describe('Comprehensive Profile Access Test: Edit as Claimed, View as Share
         TEST_TAGS.API_PROFILE,
       ]),
     },
-    async ({ page }) => {
+    async ({ page, testData }) => {
       let api: ReturnType<typeof createNetworkHelper>;
       let producerGetCapture: any;
+      let claimed: ClaimedAccount;
 
       // ========== PHASE 1: CLAIMED USER EDITS PROFILE ==========
 
@@ -35,14 +47,19 @@ test.describe('Comprehensive Profile Access Test: Edit as Claimed, View as Share
       await test.step(
         'Given claimed account has been logged in',
         async () => {
+          claimed = await testData.createClaimedAccount(CUSTODIAL_WORKSPACE);
+          await testData.shareWith(claimed, {
+            username: env.SHARED_USERNAME,
+            password: env.SHARED_PASSWORD,
+          });
           api = createNetworkHelper(page);
           await api.startCapture();
-          await page.goto('/data');
+          await testData.signIn(page, claimed);
           await patientTest.patient.setup(page);
         },
         {
           detail:
-            'Log in to Tidepool Web using the automated claimed patient account credentials stored in 1Password as "UI Auto Claimed Patient".',
+            'Through the API, add a patient with a unique email to Admin Clinic (Base), claim the account, and share its data with the automated shared member account. Then log in to Tidepool Web as the claimed account. The account is deleted when the test ends.',
         },
       );
 
@@ -204,12 +221,17 @@ test.describe('Comprehensive Profile Access Test: Edit as Claimed, View as Share
         'When shared user views claimed user profile',
         async () => {
           await accountTest.account.switchUser('shared', page);
-          await page.goto('/data');
-          await patientTest.patient.navigateTo('ViewData', page);
+          // The shared member can see several claimed accounts, so open this one's data by id,
+          // once the switched session has signed in (signing in lands on the patient list).
+          await page.goto('/');
+          await page.waitForURL(/\/patients/);
+          await page.goto(`/patients/${claimed.id}/data`);
+          await expect(page).toHaveURL(new RegExp(`/patients/${claimed.id}/data`));
+          await patientTest.patient.setup(page);
         },
         {
           detail:
-            'Log in to Tidepool Web using the automated shared member account credentials stored in 1Password as "UI Auto Shared Member" and open the claimed user data.',
+            'Log in to Tidepool Web as the automated shared member account (1Password: "UI Auto Shared Member") and open the claimed account\'s data.',
         },
       );
 
@@ -217,9 +239,15 @@ test.describe('Comprehensive Profile Access Test: Edit as Claimed, View as Share
       await test.step(
         'And user navigates to Profile page',
         async () => {
-          await patientTest.patient.navigateTo('Profile', page);
+          // By URL: the navigation helper confirms the Profile page by its Edit button, which a
+          // shared member never has.
+          await page.goto(`/patients/${claimed.id}/profile`);
+          await expect(page.getByText(updatedName).first()).toBeVisible();
         },
-        { detail: 'Open the Profile page from the navigation menu.' },
+        {
+          detail:
+            "Open the claimed account's Profile page. It shows the name the claimed user saved.",
+        },
       );
 
       // Step 10: Confirm edit button is not present
@@ -264,14 +292,12 @@ test.describe('Comprehensive Profile Access Test: Edit as Claimed, View as Share
       await test.step(
         'And user accesses the claimed patient modified by producer test',
         async () => {
-          await clinicTest.clinician.findAndAccessPatientByPartialName(
-            CLAIMED_PATIENT_SEARCH,
-            page,
-          );
+          // The clinic's patient list keeps the name the clinic gave the patient.
+          await new ClinicianDashboardPage(page).openPatientByName(claimed.fullName);
         },
         {
           detail:
-            'Open the claimed patient record that was updated earlier in the workspace patient list.',
+            'Search the patient list for the claimed patient by the name the clinic gave it, and open its record.',
         },
       );
 
