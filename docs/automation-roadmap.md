@@ -78,8 +78,15 @@ Reference material:
   - Later, replace the generator's output with real snippets taken from Mongo, such as a Tandem bolus or a Dexcom G6 CGM reading. Keep donated or production-derived data out of git.
 - [ ] **Cut the workspace fan-out.**
   - Run the generic specs (patient add, edit and delete; custodial edit; clinic edit; filter by name) in one admin workspace and one member workspace only.
-  - Tier gating is TBD and depends on the feature-gating inventory (see open questions).
-  - Tiers can only be changed by backend services (`POST /v1/clinics/:clinicId/tier`), so testing tiers will need fixed accounts at each tier.
+  - Tier gating is still TBD. [`reference/feature-gating.md`](reference/feature-gating.md) maps it:
+    - **There are no backend feature flags.** blip works out a clinic's entitlements in the browser from its `tier` string (`app/core/clinicUtils.js`).
+    - **Sub-tiers are different bundles.** For example, tier0201 is Essential plus the summary dashboard, tier0302 is Professional plus RPM without TIDE, and tier0301/0303 add TIDE.
+    - **LaunchDarkly can add features on top of the tier.** `showTideDashboard`, `showSummaryDashboard` and `showRpmReport` are each "LD flag OR tier entitlement". The LD context includes clinic id and tier, so a single clinic can be targeted.
+    - **Some features are LaunchDarkly only:** Extreme High, Last Reviewed, CPT 95251, Workspace Merge and Start Orders.
+    - **The backend enforces tier in only two places.** One is the patient-list CSV export, which is allowed only for an admin at exactly tier0200, tier0300 or tier0400. The other is the Base custodial patient limit.
+  - Tiers can only be changed by backend services (`POST /v1/clinics/:clinicId/tier`), so testing tiers needs fixed clinics at each tier code that matters.
+  - A clinic admin can change `country`, which switches between US Base and International Base.
+  - New clinics always start at tier0100.
 - [ ] **DPFR tags** on every existing spec, following convention 1.
 - [ ] **Patient-DisplayFunctionality (TBD).**
   - Run it and sort its failures.
@@ -134,5 +141,11 @@ Sharing invites, forgot password and the account-claim flow, all through the IMA
 
 ## Open questions
 
-- **Tier gating.** Which features are controlled by plan tier, which by backend clinic settings that sales can switch on per clinic, and which by LaunchDarkly? We need that map to decide which fixed tier accounts or flag settings tests need.
+- **LaunchDarkly setup for QA.**
+  - Which LD environment does each QA environment use? The client ID is fixed when the image is built, so qa1 to qa5 and int may all share one.
+  - What targeting rules are live?
+  - Can QA have test clinics targeted on and off for each flag?
+  - These need someone with access to the LD dashboard.
+- **Tier codes on QA clinics.** Which sub-tier codes exist on the QA clinics, and who or what tool sets `tier` (it's backend-only)? From that, choose the fixed tier clinics. The candidates are one per distinct bundle: tier0100, 0200, 0201, 0300, 0301, 0302 and 0400.
+- **Possible bug to verify on qa2:** the UI offers the patient-list export to admins on tier0201, 0202, 0301, 0302 and 0303, but the backend allows it only for tier0200, 0300 and 0400. Those admins would get a 403.
 - **Seed data source.** Which repo is the starting point for generating simple data: `TidepoolApi` (data models), `qa-api-uploader-helper` (upload tooling) or another one?
