@@ -73,9 +73,23 @@ Reference material:
   - The claimed Edit Email test sends to `qa+ClaimedEmailEdit@tidepool.org` instead. Confirm both addresses deliver to the inbox the reader opens, or switch that test to a `webuiautomation+` alias.
   - Set up the same accounts in qa1 to qa5 and record them in an environment matrix. Never store credentials in the repo.
 - [ ] **Simple seeded data.**
-  - Write a small generator for upload records, CGM, SMBG, basal and bolus data, shaped by the data models in the `TidepoolApi` repo. Upload with the platform data API and shift timestamps so the data ends "now".
-  - Reuse code from `tidepool-org/qa-api-uploader-helper` where it fits; it already creates clinic patients in bulk and simulates devices.
-  - Later, replace the generator's output with real snippets taken from Mongo, such as a Tandem bolus or a Dexcom G6 CGM reading. Keep donated or production-derived data out of git.
+  - **This repo is public for now.** Commit only synthetic data, or data whose source has agreed to it.
+    - The DiaDataApp Loop patient (tobias) comes from an internal employee who has agreed, so it can be used.
+    - Donated datasets and other data taken from Mongo must not be committed while the repo is public, because the donation contract doesn't cover public release. Either make the repo private first, which needs a GitHub org owner, or keep that data in a private store and fetch it when seeding.
+  - **Request shape.** Follow the `TidepoolApi` data service reference and DiaDataApp's upload sequence:
+    1. Create an upload record with `POST /v1/users/{userId}/datasets`.
+    2. Send the data with `POST /v1/datasets/{id}/data`, in chunks of up to 1000 datums.
+    3. Close the data set with `PUT /v1/datasets/{id}` and `{"dataState":"closed"}`.
+  - **Timestamps.** Shift them by whole days so readings keep their time of day, and so the data ends "now".
+  - **Copies.** When the same data is uploaded more than once, rewrite the ids, as DiaDataApp does.
+  - **Start small.** A synthetic generator covering upload, CGM, SMBG, basal, bolus and wizard data is enough for device-specific stats. Later, swap in real per-device snippets from Mongo, such as a Tandem bolus or a Dexcom G6 reading.
+  - **Loop data.** The web app fetches only dosing decisions whose reason is `normalBolus`, `simpleBolus`, `watchBolus` or `oneButtonBolus` (blip `app/redux/actions/async.js:1049-1050`).
+    - viz joins a bolus to its dosing decision through an association, or else to the nearest one within 1 minute with a matching `requestedBolus.normal`. It attaches pump settings through the decision's `pumpSettings` association, and carbs through `food` associations (viz `src/utils/DataUtil.js:338,401-470,483`).
+    - So for display tests we can drop the automated `loop` decisions. The DiaDataApp Loop patient (tobias) goes from 118.9 MB to 10.1 MB for 31 days by doing this, and the web shows exactly the same thing.
+    - Keep the full decision stream for export tests, because export may include every decision (not yet checked).
+  - **MRNs.** "MRN required" and "MRN unique" are per-clinic backend settings. Clinic members can read them with `GET /v1/clinics/:id/settings/mrn`, but only backend services can change them.
+    - Fixtures must read the setting and generate unique MRNs. Every created patient currently uses `123456789`.
+    - On qa2, QA Tier 4 Clinic (TIDE) enforces unique MRNs, according to DiaDataApp's known issues.
 - [ ] **Cut the workspace fan-out.**
   - Run the generic specs (patient add, edit and delete; custodial edit; clinic edit; filter by name) in one admin workspace and one member workspace only.
   - Tier gating is still TBD. [`reference/feature-gating.md`](reference/feature-gating.md) maps it:
