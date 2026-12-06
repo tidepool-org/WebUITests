@@ -1,4 +1,7 @@
+import crypto from 'node:crypto';
 import type {
+  Browser,
+  BrowserContext,
   Fixtures,
   Page,
   PlaywrightTestArgs,
@@ -9,9 +12,12 @@ import type {
   TestInfo,
 } from '@playwright/test';
 import env from '../../utilities/env';
+import LoginPage from '../../page-objects/LoginPage';
 import {
   TidepoolApi,
+  type Clinic,
   type ClinicMembership,
+  type MrnSettings,
   type CustodialPatient,
   type CustodialPatientInput,
   type Datum,
@@ -35,7 +41,53 @@ import {
  * Teardown deletes each tracked patient as a user (`DELETE /auth/user/{id}`), which also
  * deletes its data. Removing a custodial patient from the clinic is NOT enough: if it has
  * data, the clinic keeps the user and its data and only strips its email.
+ *
+ * Throwaway personal accounts and clinics with a chosen tier or MRN settings need a server
+ * session for the target environment (`<ENV>_SERVER_SECRET` or `SERVER_SECRET`); see
+ * `hasServerAccess()`. Teardown order: patients, then clinics, then accounts.
  */
+
+let serverApi: Promise<TidepoolApi> | undefined;
+
+/** Whether a server secret is configured for the target environment. */
+export const hasServerAccess = (): boolean => Boolean(env.SERVER_SECRET);
+
+/** The server session for this worker, created on first use. */
+export function getServerApi(): Promise<TidepoolApi> {
+  if (!env.SERVER_SECRET) {
+    throw new Error(
+      `No server secret for ${env.TARGET_ENV}: set ${env.TARGET_ENV.toUpperCase()}_SERVER_SECRET ` +
+        '(or SERVER_SECRET) to create throwaway accounts and clinics.',
+    );
+  }
+  serverApi ??= TidepoolApi.serverLogin(env.SERVER_SECRET);
+  return serverApi;
+}
+
+export interface PersonalAccount {
+  id: string;
+  email: string;
+  password: string;
+  fullName: string;
+  /** Signed-in browser state: `browser.newContext({ storageState: account.storageState })`. */
+  storageState: Awaited<ReturnType<BrowserContext['storageState']>>;
+}
+
+export interface PersonalAccountOptions {
+  fullName?: string;
+  /** YYYY-MM-DD */
+  birthday?: string;
+  /** YYYY-MM-DD */
+  diagnosisDate?: string;
+  diagnosisType?: string;
+}
+
+export interface ClinicOptions {
+  name?: string;
+  /** Plan tier code, e.g. "tier0300". New clinics start at tier0100. */
+  tier?: string;
+  mrn?: MrnSettings;
+}
 
 /** Prefix for the names of patients this fixture creates, so leftovers are easy to find. */
 export const TEST_PATIENT_PREFIX = 'Autotest';
@@ -48,13 +100,30 @@ interface TrackedPatient {
 
 const workspaceKey = (name: string) => name.replace(/[^a-zA-Z0-9]/g, '');
 
+/** Poll `condition` every second until it is true; throw after `timeoutMs`. */
+async function waitUntil(condition: () => Promise<boolean>, timeoutMs: number, what: string) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await condition()) return;
+    await new Promise(resolve => {
+      setTimeout(resolve, 1000);
+    });
+  }
+  throw new Error(`Timed out after ${timeoutMs} ms waiting for ${what}`);
+}
+
 export class TestData {
   private readonly patients = new Map<string, TrackedPatient>();
+
+  private readonly createdClinics = new Map<string, string>();
+
+  private readonly accounts = new Map<string, string>();
 
   private clinics?: ClinicMembership[];
 
   constructor(
     readonly api: TidepoolApi,
+    private readonly browser: Browser,
     private readonly testInfo: TestInfo,
   ) {}
 
@@ -136,6 +205,84 @@ export class TestData {
     return this.api.uploadData(patient.id, datums, uploadRecord);
   }
 
+  /**
+   * Create a personal (PwD) account with a profile, signed in once so the terms are accepted.
+   * Its email is a unique `webuiautomation+personal…` alias. Needs a server session.
+   */
+  async createPersonalAccount(options: PersonalAccountOptions = {}): Promise<PersonalAccount> {
+    const server = await getServerApi();
+    const suffix = this.uniqueSuffix();
+    const email = `webuiautomation+personal${suffix}@tidepool.org`;
+    const password = `${crypto.randomBytes(15).toString('base64url')}Aa1!`;
+    const fullName = options.fullName ?? `${TEST_PATIENT_PREFIX} Personal ${suffix}`;
+
+    await TidepoolApi.registerAccount(email, password);
+    const user = await server.getUser(email);
+    if (!user) throw new Error(`Registered ${email}, but the server can't find it`);
+    this.accounts.set(user.userid, email);
+    await server.markEmailVerified(user.userid);
+
+    const context = await this.browser.newContext({ baseURL: env.BASE_URL });
+    try {
+      const page = await context.newPage();
+      // First sign-in: Keycloak asks for age and terms, which the API can't record.
+      const login = new LoginPage(page);
+      await login.goto();
+      await login.login(email, password);
+      await page.getByText('Confirm details to continue').waitFor();
+      await page.getByRole('checkbox').check();
+      await page.getByRole('button', { name: 'Next' }).click();
+      await page.waitForURL(/\/patients\/new/);
+
+      const userApi = await TidepoolApi.login(email, password);
+      try {
+        await userApi.putProfile(user.userid, {
+          fullName,
+          patient: {
+            birthday: options.birthday ?? '2000-01-01',
+            diagnosisDate: options.diagnosisDate ?? '2010-01-01',
+            diagnosisType: options.diagnosisType ?? 'type1',
+          },
+        });
+      } finally {
+        await userApi.dispose();
+      }
+      await page.goto('/');
+      await page.waitForURL(new RegExp(`/patients/${user.userid}/data`));
+      const storageState = await context.storageState();
+      return { id: user.userid, email, password, fullName, storageState };
+    } finally {
+      await context.close();
+    }
+  }
+
+  /**
+   * Sign a page in as a throwaway account by swapping in its session cookies, then open the app.
+   * Use with `test.use({ storageState: { cookies: [], origins: [] } })` so the page starts empty.
+   */
+  async signIn(page: Page, account: PersonalAccount): Promise<void> {
+    await page.context().clearCookies();
+    await page.context().addCookies(account.storageState.cookies);
+    await page.goto('/');
+  }
+
+  /**
+   * Create a clinic with the shared clinician as its admin, optionally setting its plan tier and
+   * MRN settings (those two need a server session). Deleted at teardown, after its patients.
+   */
+  async createClinic(options: ClinicOptions = {}): Promise<Clinic> {
+    const name = options.name ?? `${TEST_PATIENT_PREFIX} Clinic ${this.uniqueSuffix()}`;
+    const clinic = await this.api.createClinic({ name });
+    this.createdClinics.set(clinic.id, name);
+    this.clinics = undefined; // the clinician's clinic list just changed
+    if (options.tier || options.mrn) {
+      const server = await getServerApi();
+      if (options.tier) await server.setClinicTier(clinic.id, options.tier);
+      if (options.mrn) await server.setMrnSettings(clinic.id, options.mrn);
+    }
+    return { ...clinic, tier: options.tier ?? clinic.tier };
+  }
+
   /** Make sure a patient created some other way (e.g. through the UI) is removed at teardown. */
   trackPatient(clinicId: string, patientId: string, label = patientId): void {
     this.patients.set(patientId, { clinicId, patientId, label });
@@ -167,8 +314,9 @@ export class TestData {
   }
 
   /**
-   * Delete every tracked patient that still exists. Runs at fixture teardown. Throws an
-   * aggregated error naming any patient that could not be removed, after trying all of them.
+   * Delete every tracked patient, then created clinic, then account, that still exists. Runs at
+   * fixture teardown. Throws an aggregated error naming anything that could not be removed,
+   * after trying all of them.
    */
   async cleanup(): Promise<void> {
     const failures: string[] = [];
@@ -185,6 +333,33 @@ export class TestData {
       }
     }
     this.patients.clear();
+
+    for (const [clinicId, name] of this.createdClinics) {
+      try {
+        if (await this.api.getClinic(clinicId)) await this.api.deleteClinic(clinicId);
+      } catch (error) {
+        failures.push(`clinic ${name} (${clinicId}): ${(error as Error).message}`);
+      }
+    }
+    this.createdClinics.clear();
+
+    for (const [userId, email] of this.accounts) {
+      try {
+        const server = await getServerApi();
+        if (await server.getUser(userId)) {
+          await server.deleteUser(userId);
+          await waitUntil(
+            async () => !(await server.getUser(userId)),
+            30_000,
+            `account ${userId} to be deleted`,
+          );
+        }
+      } catch (error) {
+        failures.push(`account ${email} (${userId}): ${(error as Error).message}`);
+      }
+    }
+    this.accounts.clear();
+
     if (failures.length) {
       throw new Error(`Test-data cleanup failed for:\n  ${failures.join('\n  ')}`);
     }
@@ -217,8 +392,8 @@ export const testDataFixtureDefinitions: Fixtures<
     },
     { scope: 'worker' },
   ],
-  testData: async ({ clinicianApi }, use, testInfo) => {
-    const data = new TestData(clinicianApi, testInfo);
+  testData: async ({ clinicianApi, browser }, use, testInfo) => {
+    const data = new TestData(clinicianApi, browser, testInfo);
     await use(data);
     await data.cleanup();
   },

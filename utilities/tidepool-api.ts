@@ -17,6 +17,14 @@ import env from './env';
  *   (asynchronously; the clinic patient 404s within ~5 s). Clinician accounts can never be
  *   deleted this way.
  * - An upload record without an explicit deduplicator gets HTTP 500.
+ * - A server session (`POST /auth/serverlogin`, as the support tool orca-remix uses) can look up,
+ *   update (`emailVerified`) and delete any non-clinician user, set a clinic's tier
+ *   (`POST /v1/clinics/{id}/tier`) and MRN settings (`PUT /v1/clinics/{id}/settings/mrn`). A
+ *   clinician token gets 403 on both clinic settings.
+ * - `POST /auth/user` creates a personal account but answers HTTP 500 "Error generating the token"
+ *   while the account still has setup steps pending; the account exists all the same.
+ * - Clinicians can create clinics (`POST /v1/clinics`, always tier0100) and delete them once
+ *   they have no patients.
  */
 
 export interface ApiSession {
@@ -69,6 +77,39 @@ function deviceTagsFor(datums: Datum[]): string[] {
   return tags.size ? [...tags] : ['cgm'];
 }
 
+export interface ShorelineUser {
+  userid: string;
+  username: string;
+  emails?: string[];
+  roles?: string[];
+  emailVerified?: boolean;
+  termsAccepted?: string;
+}
+
+export interface ClinicInput {
+  name: string;
+  country?: string;
+  preferredBgUnits?: 'mg/dL' | 'mmol/L';
+  clinicType?: string;
+}
+
+export interface Clinic extends Record<string, unknown> {
+  id: string;
+  name: string;
+  tier: string;
+}
+
+export interface MrnSettings {
+  required: boolean;
+  unique: boolean;
+}
+
+/** Shoreline's timestamp format: whole seconds and an explicit offset, no milliseconds. */
+const shorelineTimestamp = (date = new Date()) => `${date.toISOString().slice(0, 19)}+00:00`;
+
+const basicAuth = (username: string, password: string) =>
+  `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
+
 interface ClinicMembershipRow {
   clinic: { id: string; name: string; tier?: string };
   clinician: { roles: string[] };
@@ -78,6 +119,8 @@ export class TidepoolApi {
   private constructor(
     private readonly context: APIRequestContext,
     readonly session: ApiSession,
+    /** Gets a fresh token; used once when a call is rejected with an unexpected 401. */
+    private readonly refreshToken?: () => Promise<string>,
   ) {}
 
   /** Log in with username and password and return a client bound to that session. */
@@ -87,22 +130,82 @@ export class TidepoolApi {
     baseURL: string = env.BASE_URL,
   ): Promise<TidepoolApi> {
     const context = await playwrightRequest.newContext({ baseURL });
-    const response = await context.post('/auth/login', {
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`,
-      },
-    });
-    const token = response.headers()['x-tidepool-session-token'];
-    if (!response.ok() || !token) {
+    const userLogin = async () => {
+      const response = await context.post('/auth/login', {
+        headers: { Authorization: basicAuth(username, password) },
+      });
+      const token = response.headers()['x-tidepool-session-token'];
+      if (!response.ok() || !token) {
+        throw new Error(`API login for ${username} failed: HTTP ${response.status()}`);
+      }
+      const body = (await response.json()) as { userid?: string };
+      if (!body.userid) throw new Error(`API login for ${username} returned no userid`);
+      return { token, userId: body.userid };
+    };
+    try {
+      const session = await userLogin();
+      return new TidepoolApi(context, session, async () => (await userLogin()).token);
+    } catch (error) {
       await context.dispose();
-      throw new Error(`API login for ${username} failed: HTTP ${response.status()}`);
+      throw error;
     }
-    const body = (await response.json()) as { userid?: string };
-    if (!body.userid) {
+  }
+
+  /**
+   * Log in as a backend service with the environment's server secret. Refuses production.
+   * Use only for test-data setup and teardown.
+   */
+  static async serverLogin(
+    secret: string,
+    serverName: string = env.SERVER_NAME,
+    baseURL: string = env.BASE_URL,
+  ): Promise<TidepoolApi> {
+    if (env.IS_PRODUCTION || /\/\/app\.tidepool\.org/.test(baseURL)) {
+      throw new Error('Server sessions are never used against production');
+    }
+    const context = await playwrightRequest.newContext({ baseURL });
+    const serverLoginOnce = async () => {
+      const response = await context.post('/auth/serverlogin', {
+        headers: { 'x-tidepool-server-name': serverName, 'x-tidepool-server-secret': secret },
+      });
+      const token = response.headers()['x-tidepool-session-token'];
+      if (!response.ok() || !token) {
+        throw new Error(`Server login failed: HTTP ${response.status()}`);
+      }
+      return token;
+    };
+    try {
+      const token = await serverLoginOnce();
+      return new TidepoolApi(context, { token, userId: serverName }, serverLoginOnce);
+    } catch (error) {
       await context.dispose();
-      throw new Error(`API login for ${username} returned no userid`);
+      throw error;
     }
-    return new TidepoolApi(context, { token, userId: body.userid });
+  }
+
+  /**
+   * Register a personal account (`POST /auth/user`, no session needed). Shoreline answers
+   * HTTP 500 "Error generating the token" when the new account still has setup steps pending
+   * (unverified email, terms); the account exists in that case too, so both outcomes succeed.
+   */
+  static async registerAccount(
+    email: string,
+    password: string,
+    baseURL: string = env.BASE_URL,
+  ): Promise<void> {
+    const context = await playwrightRequest.newContext({ baseURL });
+    try {
+      const response = await context.post('/auth/user', {
+        data: { username: email, emails: [email], password },
+      });
+      const text = await response.text();
+      const pendingSetup = response.status() === 500 && text.includes('Error generating the token');
+      if (response.status() !== 201 && !pendingSetup) {
+        throw new Error(`POST /auth/user -> HTTP ${response.status()}: ${text.slice(0, 300)}`);
+      }
+    } finally {
+      await context.dispose();
+    }
   }
 
   async dispose(): Promise<void> {
@@ -125,13 +228,20 @@ export class TidepoolApi {
     });
   }
 
-  /** Send a request and throw a TidepoolApiError unless the status is one of `expected`. */
+  /**
+   * Send a request and throw unless the status is one of `expected`. An unexpected 401 gets one
+   * retry with a fresh token, since sessions expire during long runs.
+   */
   private async call<T>(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
     { data, expected = [200] }: { data?: unknown; expected?: number[] } = {},
   ): Promise<{ status: number; body: T }> {
-    const response = await this.send(method, path, data);
+    let response = await this.send(method, path, data);
+    if (response.status() === 401 && !expected.includes(401) && this.refreshToken) {
+      this.session.token = await this.refreshToken();
+      response = await this.send(method, path, data);
+    }
     const text = await response.text();
     if (!expected.includes(response.status())) {
       throw new Error(`${method} ${path} -> HTTP ${response.status()}: ${text.slice(0, 500)}`);
@@ -277,9 +387,61 @@ export class TidepoolApi {
     return dataSetId;
   }
 
+  /** A user by email or id (`GET /auth/user/{emailOrId}`), or undefined if there is none. */
+  async getUser(emailOrId: string): Promise<ShorelineUser | undefined> {
+    const { status, body } = await this.call<ShorelineUser>(
+      'GET',
+      `/auth/user/${encodeURIComponent(emailOrId)}`,
+      { expected: [200, 404] },
+    );
+    return status === 404 ? undefined : body;
+  }
+
+  /** Mark a user's email verified. Needs a server session. */
+  async markEmailVerified(userId: string): Promise<void> {
+    await this.call('PUT', `/auth/user/${userId}`, {
+      data: { updates: { emailVerified: true, termsAccepted: shorelineTimestamp() } },
+    });
+  }
+
+  /** Create or replace a user's profile (`PUT /metadata/{userId}/profile`). */
+  async putProfile(userId: string, profile: Record<string, unknown>): Promise<void> {
+    await this.call('PUT', `/metadata/${userId}/profile`, { data: profile });
+  }
+
+  /** Create a clinic. The logged-in clinician becomes its admin. New clinics are tier0100. */
+  async createClinic(input: ClinicInput): Promise<Clinic> {
+    const { body } = await this.call<Clinic>('POST', '/v1/clinics', {
+      data: { country: 'US', preferredBgUnits: 'mg/dL', clinicType: 'provider_practice', ...input },
+    });
+    return body;
+  }
+
+  async getClinic(clinicId: string): Promise<Clinic | undefined> {
+    const { status, body } = await this.call<Clinic>('GET', `/v1/clinics/${clinicId}`, {
+      expected: [200, 404],
+    });
+    return status === 404 ? undefined : body;
+  }
+
+  /** Set a clinic's plan tier, e.g. "tier0300". Needs a server session. */
+  async setClinicTier(clinicId: string, tier: string): Promise<void> {
+    await this.call('POST', `/v1/clinics/${clinicId}/tier`, { data: { tier } });
+  }
+
+  /** Set whether a clinic requires and/or enforces unique MRNs. Needs a server session. */
+  async setMrnSettings(clinicId: string, settings: MrnSettings): Promise<void> {
+    await this.call('PUT', `/v1/clinics/${clinicId}/settings/mrn`, { data: settings });
+  }
+
+  /** Delete a clinic. Only allowed for an admin, and only once it has no patients. */
+  async deleteClinic(clinicId: string): Promise<void> {
+    await this.call('DELETE', `/v1/clinics/${clinicId}`, { expected: [200, 204] });
+  }
+
   /**
-   * Delete a user the logged-in user owns or is custodian of. Deletion of data and links
-   * happens asynchronously after the 204.
+   * Delete a user the logged-in user owns or is custodian of, or any non-clinician user with a
+   * server session. Deletion of data and links happens asynchronously after the 204.
    */
   async deleteUser(userId: string): Promise<void> {
     await this.call('DELETE', `/auth/user/${userId}`, { expected: [204] });

@@ -26,6 +26,11 @@ const envSchema = z.object({
   TEST_EXECUTION_KEY: z.string().optional(),
   JIRA_EMAIL: z.string().optional(),
   JIRA_API_KEY: z.string().optional(),
+  // Server credentials for test-data setup (throwaway accounts, clinic tiers). Either one
+  // SERVER_SECRET for the target environment, or one per environment, e.g. QA2_SERVER_SECRET.
+  // Never available for production.
+  SERVER_SECRET: z.string().optional(),
+  SERVER_NAME: z.string().default('webuitests'),
 });
 
 const env = envSchema.safeParse(process.env);
@@ -46,7 +51,13 @@ const URL_MAP: Record<typeof env.data.TARGET_ENV, string> = {
   dev1: 'https://dev1.dev.tidepool.org/', // Development environment
 };
 
+const IS_PRODUCTION = ['production', 'prd'].includes(env.data.TARGET_ENV);
+
 export default {
   ...env.data,
   BASE_URL: URL_MAP[env.data.TARGET_ENV],
+  IS_PRODUCTION,
+  SERVER_SECRET: IS_PRODUCTION
+    ? undefined
+    : (env.data.SERVER_SECRET ?? process.env[`${env.data.TARGET_ENV.toUpperCase()}_SERVER_SECRET`]),
 };

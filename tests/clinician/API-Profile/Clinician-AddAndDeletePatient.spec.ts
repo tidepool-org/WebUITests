@@ -44,6 +44,10 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
         ]),
       },
       async ({ page, testData }, testInfo) => {
+        // Same budget as CI (playwright.config.ts). The flow runs ~55-63 s because searchForPatient
+        // and closeBringDataDialog use fixed sleeps, which exceeds the 60 s local default when
+        // tests run in parallel. Remove once those sleeps are replaced (roadmap, Phase 0 waits).
+        test.setTimeout(120_000);
         // Step 1: Log in to clinician account and setup network capture
         await test.step(
           'Given clinician has been logged in',

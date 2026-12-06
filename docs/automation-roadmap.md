@@ -76,8 +76,20 @@ Reference material:
       - **Related behaviour.** The patient profile page writes to the patient's own profile, and also to the clinic record when a clinic is selected (`patientprofile.js:136-139`). A rename saved only to the profile never reaches the clinic list; clinic-worker syncs clinic → profile, not the other way.
       - **One suspected cause, removed.** The update email used a random 0–9999 suffix, and 141 of those addresses are already held by leftover patients. That gave a ~1.4% chance of an email clash per run. The suffix is now timestamp-based in both specs.
       - **Next step.** If it happens again, keep the trace. Consider setting `trace: 'retain-on-failure'` in CI; `on-first-retry` loses the failing attempt whenever the retry passes.
+    - **Server-session fixtures (2026-12-05).**
+      - With the environment's server secret (`<ENV>_SERVER_SECRET` or `SERVER_SECRET`, never available for production), `testData` can also create:
+        - **Throwaway personal accounts:** `createPersonalAccount()`. It registers the account through the API, completes the first sign-in (age and terms) in a separate browser context, adds the profile, and deletes the account at teardown. `signIn(page, account)` swaps the account's session into a test's page.
+        - **Throwaway clinics:** `createClinic({ tier, mrn })`. The shared clinician is the admin, and the plan tier and MRN settings are set through the API. A clinician token can't do either (403). The clinic is deleted at teardown, after its patients.
+      - The requests mirror the support tool orca-remix.
+      - Specs with no secret configured are skipped with a reason. CI needs the secrets added as protected CircleCI environment variables.
+      - **New specs:**
+        - `Clinician-PlanTier`: the workspace header shows the plan for tier0100, 0200, 0300 and 0400 (no DPFR covers this yet).
+        - `Personal-NewAccount`: a new account opens on its own empty data view (DPFR-10 is the closest requirement; it is Proposed and covers sign-up).
+    - **Flakes fixed along the way:**
+      - The Add Patient dialog sometimes lost the typed birthdate, which left "Add Patient" disabled. Each field is now refilled until its value sticks.
+      - AddAndDeletePatient runs 55–63 s because of fixed sleeps in `searchForPatient` and `closeBringDataDialog`. It now has CI's 120 s budget locally too, until those sleeps are replaced.
     - **Still to do:**
-      - Fixtures for throwaway clinics, so EditClinicDetails stops renaming the shared workspaces.
+      - Convert EditClinicDetails to a throwaway clinic (`createClinic`), so it stops renaming the shared workspaces.
       - Convert FilterPatientsByName, which depends on the shared "Filter Patient A/B" patients and on both appearing on page 1.
       - Move the specs that edit the shared personal and claimed accounts into a serial project.
       - Write a one-off sweep for the leftovers already on qa2.

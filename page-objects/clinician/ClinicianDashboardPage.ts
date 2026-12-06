@@ -104,10 +104,22 @@ class ClinicianDashboardPage {
   ): Promise<void> {
     await this.addNewPatientButton.click();
     await this.addPatientDialog.waitFor({ state: 'visible' });
-    await this.addPatientDialog_fullNameInput.fill(name);
-    await this.addPatientDialog_birthdateInput.fill(birthdate);
-    await this.addPatientDialog_mrnInput.fill(mrn);
-    await this.addPatientDialog_emailInput.fill(email);
+    await this.fillAndConfirm(this.addPatientDialog_fullNameInput, name);
+    await this.fillAndConfirm(this.addPatientDialog_birthdateInput, birthdate);
+    await this.fillAndConfirm(this.addPatientDialog_mrnInput, mrn);
+    await this.fillAndConfirm(this.addPatientDialog_emailInput, email);
+  }
+
+  /**
+   * Fill an input and confirm the value stuck, refilling until it does. The masked birthdate
+   * field sometimes drops what was typed while the dialog is still settling, which left
+   * "Add Patient" disabled.
+   */
+  private async fillAndConfirm(input: Locator, value: string): Promise<void> {
+    await expect(async () => {
+      await input.fill(value);
+      await expect(input).toHaveValue(value, { timeout: 1_000 });
+    }, `input to keep the value "${value}"`).toPass({ timeout: 10_000 });
   }
 
   /**
