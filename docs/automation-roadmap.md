@@ -84,6 +84,20 @@ Reference material:
 - [ ] **Patient-DisplayFunctionality (TBD).**
   - Run it and sort its failures.
   - Then decide: tag and fix it, merge the useful parts into another spec, or delete it.
+  - **Triaged 2026-12-05: all 5 tests fail on qa2.** Causes:
+    - **Wrong data.** The shared personal account now holds only about 2 weeks of CGM data (Jul 24 to Aug 7, 2025). It has no pump or fingerstick data, so Basics shows "you haven't uploaded device data yet". All five tests assume pump and BGM data: bolus, basal and site-change calendars, BGM readings in range, and basal and bolus insulin totals.
+    - **Wrong landing page.** `BasicsPage.goto()` opens `/patients/data/basics`, which redirects to `/patients/{id}/data`. That shows Trends, the default view for CGM-only data, not Basics.
+    - **Changed BGM/CGM toggle.** `TwoOptionToggle--active` no longer exists. The toggle is disabled when there is only one BG source, and the active option is shown by the thumb position (`TwoOptionToggle--rightThumb` = CGM).
+    - **Expected values don't match.** The tests expect 71% / 90% in range and 14.7 U basal, but the current CGM data shows 99% in range.
+    - **No baselines.** None of the 4 screenshot assertions has a committed baseline.
+    - **Known bug.** The "other CGM tooltip" test reads the Time in Range header while hovering over Total Insulin.
+    - **Failures reported against the wrong step.** In the three calendar tests the failure is reported at the chart-container wait, but the real failure is the step before it, because the calendar never renders. This is the step-wrapper problem described above.
+    - **Side evidence.** The shared personal account is currently named "Personal Patient Updated 283". The profile-edit tests rename it, which supports moving those tests into a serial project.
+  - **Recommendation:** keep what these tests are meant to check: Basics → Daily navigation, the site-change source setting, and the stat tooltips. They map to the Basics and Sidebar Statistics DPFRs. Don't repair them against the shared account. Rebuild them as the first user of the seeded-data generator:
+    - Use one custodial patient with pump, CGM and BGM data.
+    - Calculate expected stats from the seed instead of hard-coding them.
+    - Assert values rather than screenshots.
+    - Delete the current spec once the rebuilt one lands.
 
 ## Phase 1: Coverage that needs no new infrastructure
 
