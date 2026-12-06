@@ -159,6 +159,8 @@ Required environment variables:
 - `SHARED_USERNAME` / `SHARED_PASSWORD` - Shared patient account
 - `CLINICIAN_USERNAME` / `CLINICIAN_PASSWORD` - Clinician account
 - `TARGET_ENV` (qa1, qa2, qa3, qa4, qa5, prd, int)
+
+Each account variable can also be set per environment, e.g. `QA2_CLINICIAN_USERNAME`, which wins over the unprefixed name. `npm run provision-accounts [-- qa2 …]` creates or repairs the static `webuiautomation+uiauto-*` accounts and their clinic workspaces in the QA environments and writes those per-environment values to `.env`. It needs `<ENV>_SERVER_SECRET` (or `SERVER_SECRET`) for each environment, which also enables the throwaway accounts and clinics in `tests/fixtures/test-data.ts`.
 - Optional: `BROWSERSTACK_USERNAME` / `BROWSERSTACK_ACCESS_KEY` (for BrowserStack cloud testing)
 
 **Xray Integration (Optional):**
