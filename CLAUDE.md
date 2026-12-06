@@ -138,7 +138,10 @@ Tests automatically detect BrowserStack environment variables and switch between
 3. Use page objects with path aliases: `import LoginPage from '@pom/LoginPage'`
 4. Follow the Given-When-Then pattern with `test.step()` blocks
 5. Add test tags using `createValidatedTags()` from `@fixtures/test-tags`
-6. Use project-specific imports for specialized fixtures (e.g., `network-helpers`, `patient-helpers`)
+6. Link the test to every DPFR requirement it verifies with `TEST_TAGS.RELATED('DPFR-123')` (see `docs/reference/dpfr-catalog.md`). If no requirement exists, say so in the PR description instead of inventing a key
+7. Use project-specific imports for specialized fixtures (e.g., `network-helpers`, `patient-helpers`)
+
+See `docs/automation-roadmap.md` for the current plan and the conventions every new or changed test follows (own data, no silent fallbacks, outcome-proving waits).
 
 ### Creating Page Objects
 

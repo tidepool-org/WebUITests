@@ -1,0 +1,124 @@
+# Web UI automation roadmap
+
+Working plan for bringing this suite to the point where it covers a large share of Tidepool Web's frontend. It is built from the gap analysis done on 2026-12-05, which compared the repo, the DPFR requirements in Jira and the qa2 UI (build 1.105.0-qa2), and from the QA lead's review of that analysis.
+
+This work lands on one long-running branch and pull request. Each phase is ticked off here as it is completed.
+
+Reference material:
+
+- [`reference/dpfr-catalog.md`](reference/dpfr-catalog.md): every DPFR requirement, with its status, whether it can be tested through the web UI, and its linked Xray tests.
+- [`reference/ui-inventory.md`](reference/ui-inventory.md): a screen-by-screen inventory of qa2, covering selectors, validation messages and the test data each screen needs. Items marked **[obs]** were seen once and not re-checked.
+
+## Where we are (2026-12-05)
+
+- There are 16 spec files, 23 scenarios and 51 test runs. Most of the runs come from 4 specs that each run once per workspace, across 8 workspaces.
+- Fully covered: 3 of the 34 feature areas identified. Partly covered: 10. Not covered: 21.
+- The four Active DPFR epics have almost no automation: Daily (116 requirements), Sidebar Statistics (83), Trends (40) and 2FA (30).
+- **No automated test is linked to a requirement.**
+  - Results go to Xray project QAE as Test issues, and each test is matched to its issue by its title.
+  - A few older QAE tests link to manual WEB tests, for example QAE-678 → WEB-2860 → DPFR-95. None link to a DPFR directly.
+  - The tests currently being reported (QAE-846 to QAE-890, created 2026-11-16) have no links at all.
+  - When a title changes, a new Test issue is created and the history stays on the old one. Examples of these duplicates are QAE-841 / QAE-890, QAE-839 / QAE-846 and QAE-727 / QAE-884.
+
+## Conventions for every new or changed test
+
+1. **Link it to its requirement.**
+   - For each DPFR the test covers, add `TEST_TAGS.RELATED('DPFR-123')`.
+   - If no requirement exists, say so in the PR description and raise it with the requirements owner. Don't invent a key.
+   - Until the reporter work in Phase 0 is done, these tags are recorded but not yet sent to Xray.
+2. **Own your data.**
+   - Create the patient, clinic or other record the test changes through the API in a fixture.
+   - Remove it in `cleanupStep` or in fixture teardown, never in a normal step.
+   - Never edit a shared account in a test that runs in parallel with others.
+3. **No silent fallbacks.**
+   - If a helper can't find what it was asked for, it fails and says what it was looking for.
+   - Don't use empty `catch` blocks.
+   - Navigate by URL and ID, not by searching for a name.
+4. **Locators:** use `data-testid` first, then role and accessible name, then text. CSS class or ID selectors are allowed only as a temporary workaround. Mark each one with `// TODO(testid): <element>` so the blip request below can collect them.
+5. **Waits must prove the outcome.**
+   - Don't use `waitForTimeout`.
+   - Wait for the state that shows the action worked: a web-first assertion on the value that changed, or `waitForResponse` on the request that saves it.
+   - Waiting for an element to become visible isn't enough when that element was already on the page before the action.
+   - Each new wait must be checked by making it fail on purpose at least once. Break the condition and confirm the test fails at that wait.
+
+## Phase 0: Stabilise
+
+- [ ] **Nightly run.**
+  - Add a CircleCI scheduled pipeline that runs the full tagged suite against qa2 every night through the same create-execution, test and Xray-upload jobs as `commit-workflow`.
+  - Today's `scheduled-test` job skips the Xray upload, so either reuse the commit jobs or remove it.
+  - No post-deploy trigger. Environments are redeployed too often, and the QA team already starts runs from Jira (the `triggerIssue` webhook parameter).
+- [ ] **Requirement links in Xray.**
+  - Change `utilities/xray-json-reporter.ts` so that `@jira(KEY)` tags are sent as `testInfo.requirementKeys`.
+  - Give each test a stable Xray identity (its QAE key as a tag, sent as `testKey`) so renaming a test no longer creates a duplicate.
+  - Clean up the existing duplicates in QAE.
+- [ ] **Each test gets its own data.**
+  - Add API fixtures that create and remove clinic patients, custodial patients and clinics.
+  - Move the specs that edit the shared personal or claimed accounts into a serial project.
+  - Deletion rules from reading the service code (see the decisions log below for details):
+    - Clinician accounts can't be deleted.
+    - Personal accounts are deleted with `DELETE /user/{id}` plus the account password.
+    - Custodial patients that have data must be deleted as users. Removing them from the clinic leaves an orphaned account that still holds the data.
+  - Check once on qa2 that a member clinician can delete a clinic's custodial patient through `DELETE /user/{id}`.
+- [ ] **Remove silent fallbacks and empty catches.**
+  - `findAndAccessPatientByPartialName` falls back to any patient.
+  - `navigateTo` in `clinic-helpers.ts` has an empty catch.
+  - `patient-helpers.ts` has a 523-line navigation fallback chain.
+  - The step wrapper in `base.ts` hides step failures from the HTML report.
+- [ ] **Replace the 27 `waitForTimeout` calls** with waits that follow convention 5.
+- [ ] **Request `data-testid` attributes from the web team.**
+  - Open a PR or issue on the blip repo that lists exactly which elements need test IDs: charts, stat tiles, date arrows, table rows and so on. Build the list from the `TODO(testid)` markers.
+  - Until that merges, work around it with role and text locators, keeping CSS selectors narrow and marked.
+- [ ] **Test email and accounts.**
+  - The repo already generates `webuiautomation+…@tidepool.org` aliases for the patients and accounts it creates, and the IMAP reader logs in with `NEW_ACCOUNT_USERNAME`.
+  - The claimed Edit Email test sends to `qa+ClaimedEmailEdit@tidepool.org` instead. Confirm both addresses deliver to the inbox the reader opens, or switch that test to a `webuiautomation+` alias.
+  - Set up the same accounts in qa1 to qa5 and record them in an environment matrix. Never store credentials in the repo.
+- [ ] **Simple seeded data.**
+  - Write a small generator for upload records, CGM, SMBG, basal and bolus data, shaped by the data models in the `TidepoolApi` repo. Upload with the platform data API and shift timestamps so the data ends "now".
+  - Reuse code from `tidepool-org/qa-api-uploader-helper` where it fits; it already creates clinic patients in bulk and simulates devices.
+  - Later, replace the generator's output with real snippets taken from Mongo, such as a Tandem bolus or a Dexcom G6 CGM reading. Keep donated or production-derived data out of git.
+- [ ] **Cut the workspace fan-out.**
+  - Run the generic specs (patient add, edit and delete; custodial edit; clinic edit; filter by name) in one admin workspace and one member workspace only.
+  - Tier gating is TBD and depends on the feature-gating inventory (see open questions).
+  - Tiers can only be changed by backend services (`POST /v1/clinics/:clinicId/tier`), so testing tiers will need fixed accounts at each tier.
+- [ ] **DPFR tags** on every existing spec, following convention 1.
+- [ ] **Patient-DisplayFunctionality (TBD).**
+  - Run it and sort its failures.
+  - Then decide: tag and fix it, merge the useful parts into another spec, or delete it.
+
+## Phase 1: Coverage that needs no new infrastructure
+
+- 2FA enrollment and login, using a TOTP library.
+- Clinic members: invite, edit, remove, and the admin and member permissions.
+- Patient-list filters, tags and sites.
+- Plan-tier gating, once the gating inventory exists.
+- The data-view shell: navigation and empty states.
+- Sign-in, sign-out and session handling.
+
+## Phase 2: Seeded-data harness
+
+Daily, Trends, Sidebar Statistics, TIDE, Basics, Devices, Print and Export, built on the Phase 0 generator. There are two kinds of seeded data:
+
+- **Small, per test:** data each test creates and removes itself. Covers most cases, including which stats appear for which device type.
+- **Large or long history:** fixed accounts seeded once per environment by a separate, idempotent script that isn't part of the test run. Tests only read from these accounts and fail straight away if they aren't seeded.
+
+## Phase 3: Email and partner flows
+
+Sharing invites, forgot password and the account-claim flow, all through the IMAP reader. Then partner accounts such as Tandem and Medtronic, with OAuth mocked where possible.
+
+## Decisions log
+
+- **2026-12-05.** Nightly runs only. On-demand runs are started by QA from Jira, and there is no post-deploy trigger.
+- **2026-12-05.** Tests that are missing `data-testid`s work around it for now, and a blip PR or issue asks the web team for them.
+- **2026-12-05.** Deletion behaviour, read from the current default branches. These need confirming on qa2 before we rely on them:
+  - `DELETE /user/{id}` in shoreline refuses accounts with the clinic or clinician role, even with a server token.
+  - Personal accounts: the account password is required. Deletion is asynchronous. All of the user's data, including data marked inactive, is permanently deleted, together with their data sources, summaries, profile, sharing permissions, messages, clinic memberships and Keycloak user.
+  - Removing a custodial patient from a clinic (clinic-worker `patientdeletions`) deletes the user only if they have no data sets. Otherwise it removes the email and keeps the user and all their data.
+  - Gatekeeper gives every member clinician of a clinic the clinic's permissions on its patients, including custodian. So a clinic member should be able to delete that clinic's custodial patients as users without a password.
+  - A clinic can be deleted by a clinician only when it has no patients other than the demo patient.
+  - Deleting an upload (`DELETE /v1/datasets/{id}`) permanently removes its data points and keeps only the upload record, marked deleted.
+  - Deleting selected data points, and archiving overlapping data when it is uploaded again, keeps the old points marked `_active: false`. Read APIs never return them.
+
+## Open questions
+
+- **Tier gating.** Which features are controlled by plan tier, which by backend clinic settings that sales can switch on per clinic, and which by LaunchDarkly? We need that map to decide which fixed tier accounts or flag settings tests need.
+- **Seed data source.** Which repo is the starting point for generating simple data: `TidepoolApi` (data models), `qa-api-uploader-helper` (upload tooling) or another one?
