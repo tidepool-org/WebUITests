@@ -1,22 +1,33 @@
-import { test } from '../../fixtures/base';
+import { expect, test } from '../../fixtures/base';
+import { hasServerAccess, type ClaimedAccount } from '../../fixtures/test-data';
+import env from '../../../utilities/env';
+import ClinicianDashboardPage from '../../../page-objects/clinician/ClinicianDashboardPage';
 import { test as patientTest } from '../../fixtures/patient-helpers';
 import { test as accountTest } from '../../fixtures/account-helpers';
 import { test as clinicTest } from '../../fixtures/clinic-helpers';
 import { createNetworkHelper } from '../../fixtures/network-helpers';
 import { TEST_TAGS, createValidatedTags } from '../../fixtures/test-tags';
-import { AccountSettingsPage } from '../../../page-objects/account/AccountSettingsPage';
+import { AccountProfilePage } from '../../../page-objects/account/AccountProfilePage';
 import { ProfilePage } from '../../../page-objects/patient/ProfilePage';
 
 const CUSTODIAL_WORKSPACE = 'AdminClinicBase';
-const CLAIMED_PATIENT_SEARCH = 'Claimed Patient';
+
+// Each run creates its own claimed account in Admin Clinic (Base) and shares it with the static
+// shared member, so runs can't interfere with each other or with the static claimed account.
+test.use({ storageState: { cookies: [], origins: [] } });
 
 test.describe('Claimed Account Settings edit (Full Name only) updates Profile endpoint and visually updates for user, clinic, and shared member', () => {
   test.setTimeout(120000); // 2 minute timeout for multi-phase test
+  test.skip(
+    !hasServerAccess(),
+    'Creating a claimed account needs the server secret for the target environment',
+  );
 
   let api: ReturnType<typeof createNetworkHelper>;
   let putCapture: any;
   let newName: string; // Declare at test level scope
   let saveTimestamp: number; // Timestamp just before save — anchors PUT/GET lookups
+  let claimed: ClaimedAccount;
 
   test(
     'Account Settings - Claimed - Edit Full Name',
@@ -32,21 +43,26 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
         TEST_TAGS.API_PROFILE,
       ]),
     },
-    async ({ page }) => {
+    async ({ page, testData }) => {
       // ========== PHASE 1: CLAIMED USER EDITS PROFILE ==========
 
-      // Step 1: Log in to clinician account and setup network capture
+      // Step 1: Create a claimed account shared with the shared member, then log in as it
       await test.step(
         'Given claimed account has been logged in',
         async () => {
+          claimed = await testData.createClaimedAccount(CUSTODIAL_WORKSPACE);
+          await testData.shareWith(claimed, {
+            username: env.SHARED_USERNAME,
+            password: env.SHARED_PASSWORD,
+          });
           api = createNetworkHelper(page);
           await api.startCapture();
-          await page.goto('/data');
+          await testData.signIn(page, claimed);
           await patientTest.patient.setup(page);
         },
         {
           detail:
-            'Log in to Tidepool Web using the automated claimed patient account credentials stored in 1Password as "UI Auto Claimed Patient".',
+            'Through the API, add a patient with a unique email to Admin Clinic (Base), claim the account, and share its data with the automated shared member account. Then log in to Tidepool Web as the claimed account. The account is deleted when the test ends.',
         },
       );
 
@@ -71,40 +87,40 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
         },
       );
 
-      // Create new acccount settings page for the following test
-      const accountSettingsPage = new AccountSettingsPage(page);
+      const profile = new AccountProfilePage(page);
 
-      // Step 4: Change the Full Name field to a new value
+      // Step 4: Change the name in the Edit Personal Details dialog and save it
       await test.step(
-        'When user updates the Full Name field',
+        'When user changes their name in Edit Personal Details and saves',
         async () => {
-          newName = `Claimed User Updated ${Math.floor(Math.random() * 10000)}`; // Remove let declaration
-          const nameInput = page.getByRole('textbox', { name: /full name/i });
-          await nameInput.fill(newName);
-        },
-        { detail: 'Enter a new value in the Full Name field.' },
-      );
-
-      // Step 5: Tap the Save button — record timestamp so we can anchor capture lookups to this moment
-      await test.step(
-        'And user taps the save button',
-        async () => {
+          newName = `Claimed User Updated ${Math.floor(Math.random() * 10000)}`;
+          await profile.openEditDialog();
+          await expect(profile.fullNameInput).toHaveValue(claimed.fullName);
           saveTimestamp = Date.now();
-          await accountSettingsPage.saveButton.click();
+          const saved = await profile.setFullNameAndSave(newName);
+          expect(saved.ok(), 'the profile update request succeeds').toBe(true);
         },
-        { detail: 'Click the Save button to submit the change.' },
+        {
+          detail:
+            'Click "Edit Personal Details", check the Name field shows the current name, enter a new name and click "Save Changes".',
+        },
       );
 
-      // Step 6: Confirm save changes message displays
+      // Step 5: The dialog closes, confirms the save, and the page shows the new name
       await test.step(
-        'Then the save changes message displays',
+        'Then the change is confirmed and the new name is shown',
         async () => {
-          await accountSettingsPage.saveConfirm.waitFor({ state: 'visible', timeout: 5000 });
+          await expect(profile.savedToast).toBeVisible();
+          await expect(profile.dialog).toBeHidden();
+          await expect(profile.content.getByText(newName, { exact: true })).toBeVisible();
         },
-        { detail: 'Confirm the save-confirmation message appears.' },
+        {
+          detail:
+            'Confirm the "Personal details updated." message appears, the dialog closes, and Account Settings shows the new name.',
+        },
       );
 
-      // Step 7: Validate PUT request fired after save with the new name in its body
+      // Step 6: Validate PUT request fired after save with the new name in its body
       await (test as any).stepNoScreenshot(
         'And PUT request is validated and name is set to new value',
         async () => {
@@ -135,7 +151,7 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
         },
       );
 
-      // Step 8: Navigate to Profile page
+      // Step 7: Navigate to Profile page
       await test.step(
         'When user navigates to Profile page',
         async () => {
@@ -144,7 +160,7 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
         { detail: 'Open the Profile page from the navigation.' },
       );
 
-      // Step 9: Confirm GET request after navigation to Profile reflects the saved name
+      // Step 8: Confirm GET request after navigation to Profile reflects the saved name
       await (test as any).stepNoScreenshot(
         'Then GET request matches the saved PUT request',
         async () => {
@@ -171,27 +187,27 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
 
       // ========== PHASE 2: SHARED USER VIEWS PROFILE ==========
 
-      // Step 10: Switch to shared user authentication and go directly to Profile
+      // Step 9: Switch to shared user authentication and go directly to Profile
       let sharedNavTimestamp: number;
       await test.step(
         'When shared user views claimed user profile',
         async () => {
           sharedNavTimestamp = Date.now();
           await accountTest.account.switchUser('shared', page);
-          await page.goto('/data');
-          await patientTest.patient.setup(page);
-          // Wait a moment for the page to stabilize after user switch
-          await page.waitForTimeout(500);
-          // Navigate directly to Profile in the same step to avoid redundancy
-          await patientTest.patient.navigateTo('Profile', page);
+          // The shared member can see several claimed accounts, so open this one's profile by id,
+          // once the switched session has signed in (signing in lands on the patient list).
+          await page.goto('/');
+          await page.waitForURL(/\/patients/);
+          await page.goto(`/patients/${claimed.id}/profile`);
+          await expect(page.getByText(newName).first()).toBeVisible();
         },
         {
           detail:
-            'Log in as the automated shared member account credentials stored in 1Password as "UI Auto Shared Member" and open the claimed user Profile page.',
+            'Log in as the automated shared member account (1Password: "UI Auto Shared Member") and open the claimed account\'s Profile page. It shows the new name.',
         },
       );
 
-      // Step 11: Verify Edit button is not present for shared users
+      // Step 10: Verify Edit button is not present for shared users
       await test.step(
         'Then Edit button should not be present for shared patients',
         async () => {
@@ -203,7 +219,7 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
         },
       );
 
-      // Step 12: Validate shared user sees updated profile data
+      // Step 11: Validate shared user sees updated profile data
       await (test as any).stepNoScreenshot(
         'And shared user sees view-only claimed profile data with matching data',
         async () => {
@@ -230,7 +246,7 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
 
       // ========== PHASE 3: CLINICIAN VIEWS PROFILE ==========
 
-      // Step 13: Switch to clinician user authentication
+      // Step 12: Switch to clinician user authentication
       let clinicianNavTimestamp: number;
       await test.step(
         'When clinician accesses patient workspace',
@@ -246,21 +262,22 @@ test.describe('Claimed Account Settings edit (Full Name only) updates Profile en
         },
       );
 
-      // Step 14: Access the specific claimed patient that was modified by the producer test
+      // Step 13: Access the specific claimed patient that was modified by the producer test
       await test.step(
         'And user accesses the claimed patient modified by producer test',
         async () => {
-          await clinicTest.clinician.findAndAccessPatientByPartialName(
-            CLAIMED_PATIENT_SEARCH,
-            page,
-          );
+          // The clinic's patient list keeps the name the clinic gave the patient.
+          await new ClinicianDashboardPage(page).openPatientByName(claimed.fullName);
           // Navigate directly to Profile in the same step to avoid redundancy
           await clinicTest.clinician.navigateTo('Profile', page);
         },
-        { detail: 'Search for the claimed patient by name and open their Profile page.' },
+        {
+          detail:
+            'Search the patient list for the claimed patient by the name the clinic gave it, and open their Profile page.',
+        },
       );
 
-      // Step 15: Validate clinician sees updated profile data
+      // Step 14: Validate clinician sees updated profile data
       await (test as any).stepNoScreenshot(
         'Then clinician sees claimed profile data with matching data and no save access',
         async () => {

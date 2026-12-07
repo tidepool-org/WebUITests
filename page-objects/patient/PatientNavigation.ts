@@ -29,10 +29,17 @@ export default class PatientNav {
     PageNavVerify
   >;
 
-  // currentDate: Locator;
+  /** The date or date range the data view shows, e.g. "Jan 5, 2026 - Jan 18, 2026" in Basics. */
+  readonly currentDate: Locator;
+
+  /** The tab of the data view that is open (Basics, Daily, BG Log, Trends or Devices). */
+  readonly activeView: Locator;
 
   constructor(page: Page) {
     this.page = page;
+    // The date is rendered twice, for wide and narrow screens; only one is visible.
+    this.currentDate = page.locator('#tidelineLabel .js-date').filter({ visible: true });
+    this.activeView = page.locator('.patient-data-subnav-tablink.patient-data-subnav-active');
 
     this.pages = {
       ViewData: {

@@ -6,14 +6,17 @@ dotenv.config();
 const envSchema = z.object({
   BROWSERSTACK_USERNAME: z.string().optional(),
   BROWSERSTACK_ACCESS_KEY: z.string().optional(),
-  PERSONAL_USERNAME: z.string(),
-  PERSONAL_PASSWORD: z.string(),
-  CLAIMED_USERNAME: z.string(),
-  CLAIMED_PASSWORD: z.string(),
-  SHARED_USERNAME: z.string(),
-  SHARED_PASSWORD: z.string(),
-  CLINICIAN_USERNAME: z.string(),
-  CLINICIAN_PASSWORD: z.string(),
+  // Static test accounts. Each can be set per environment (QA2_CLINICIAN_USERNAME, ...), which
+  // wins over the unprefixed name (CLINICIAN_USERNAME, ...). `npm run provision-accounts` creates
+  // the accounts and writes the per-environment values to .env.
+  PERSONAL_USERNAME: z.string().optional(),
+  PERSONAL_PASSWORD: z.string().optional(),
+  CLAIMED_USERNAME: z.string().optional(),
+  CLAIMED_PASSWORD: z.string().optional(),
+  SHARED_USERNAME: z.string().optional(),
+  SHARED_PASSWORD: z.string().optional(),
+  CLINICIAN_USERNAME: z.string().optional(),
+  CLINICIAN_PASSWORD: z.string().optional(),
   // Root mailbox for freshly-created test accounts (qa+alias@… all deliver here). Read via
   // IMAP with a Google App Password to fetch Keycloak verification emails.
   NEW_ACCOUNT_USERNAME: z.string().optional(),
@@ -26,15 +29,22 @@ const envSchema = z.object({
   TEST_EXECUTION_KEY: z.string().optional(),
   JIRA_EMAIL: z.string().optional(),
   JIRA_API_KEY: z.string().optional(),
+  // Server credentials for test-data setup (throwaway accounts, clinic tiers). Either one
+  // SERVER_SECRET for the target environment, or one per environment, e.g. QA2_SERVER_SECRET.
+  // Never available for production.
+  SERVER_SECRET: z.string().optional(),
+  SERVER_NAME: z.string().default('webuitests'),
 });
 
-const env = envSchema.safeParse(process.env);
-if (!env.success) {
-  console.error('❌ Invalid environment variables:\n', env.error.format());
+const parsed = envSchema.safeParse(process.env);
+if (!parsed.success) {
+  console.error('❌ Invalid environment variables:\n', parsed.error.format());
   throw new Error('Invalid environment variables. Check your .env file.');
 }
 
-const URL_MAP: Record<typeof env.data.TARGET_ENV, string> = {
+export type TargetEnv = typeof parsed.data.TARGET_ENV;
+
+export const URL_MAP: Record<TargetEnv, string> = {
   qa1: 'https://qa1.development.tidepool.org',
   qa2: 'https://qa2.development.tidepool.org',
   qa3: 'https://qa3.development.tidepool.org',
@@ -46,7 +56,43 @@ const URL_MAP: Record<typeof env.data.TARGET_ENV, string> = {
   dev1: 'https://dev1.dev.tidepool.org/', // Development environment
 };
 
-export default {
-  ...env.data,
-  BASE_URL: URL_MAP[env.data.TARGET_ENV],
-};
+const IS_PRODUCTION = ['production', 'prd'].includes(parsed.data.TARGET_ENV);
+const ENV_PREFIX = parsed.data.TARGET_ENV.toUpperCase();
+
+/** `<ENV>_<name>` if set, else `<name>`. */
+const perEnv = (name: string): string | undefined =>
+  process.env[`${ENV_PREFIX}_${name}`] || process.env[name] || undefined;
+
+const ACCOUNT_ROLES = ['PERSONAL', 'CLAIMED', 'SHARED', 'CLINICIAN'] as const;
+type AccountKey = `${(typeof ACCOUNT_ROLES)[number]}_${'USERNAME' | 'PASSWORD'}`;
+
+const env = {
+  ...parsed.data,
+  BASE_URL: URL_MAP[parsed.data.TARGET_ENV],
+  IS_PRODUCTION,
+  SERVER_SECRET: IS_PRODUCTION ? undefined : perEnv('SERVER_SECRET'),
+} as Omit<typeof parsed.data, AccountKey> &
+  Record<AccountKey, string> & {
+    BASE_URL: string;
+    IS_PRODUCTION: boolean;
+  };
+
+// Account values are checked when first read, so scripts that don't use them (such as
+// provision-test-accounts) still load this module.
+ACCOUNT_ROLES.flatMap(role => [`${role}_USERNAME`, `${role}_PASSWORD`]).forEach(name => {
+  Object.defineProperty(env, name, {
+    enumerable: true,
+    get() {
+      const value = perEnv(name);
+      if (!value) {
+        throw new Error(
+          `Missing ${ENV_PREFIX}_${name} (or ${name}) for ${parsed.data.TARGET_ENV}. ` +
+            'Run `npm run provision-accounts`, or copy the value from 1Password into .env.',
+        );
+      }
+      return value;
+    },
+  });
+});
+
+export default env;

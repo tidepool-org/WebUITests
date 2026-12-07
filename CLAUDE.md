@@ -138,7 +138,10 @@ Tests automatically detect BrowserStack environment variables and switch between
 3. Use page objects with path aliases: `import LoginPage from '@pom/LoginPage'`
 4. Follow the Given-When-Then pattern with `test.step()` blocks
 5. Add test tags using `createValidatedTags()` from `@fixtures/test-tags`
-6. Use project-specific imports for specialized fixtures (e.g., `network-helpers`, `patient-helpers`)
+6. Link the test to every DPFR requirement it verifies with `TEST_TAGS.RELATED('DPFR-123')` (see `docs/reference/dpfr-catalog.md`). If no requirement exists, say so in the PR description instead of inventing a key
+7. Use project-specific imports for specialized fixtures (e.g., `network-helpers`, `patient-helpers`)
+
+See `docs/automation-roadmap.md` for the current plan and the conventions every new or changed test follows (own data, no silent fallbacks, outcome-proving waits).
 
 ### Creating Page Objects
 
@@ -156,6 +159,8 @@ Required environment variables:
 - `SHARED_USERNAME` / `SHARED_PASSWORD` - Shared patient account
 - `CLINICIAN_USERNAME` / `CLINICIAN_PASSWORD` - Clinician account
 - `TARGET_ENV` (qa1, qa2, qa3, qa4, qa5, prd, int)
+
+Each account variable can also be set per environment, e.g. `QA2_CLINICIAN_USERNAME`, which wins over the unprefixed name. `npm run provision-accounts [-- qa2 …]` creates or repairs the static `webuiautomation+uiauto-*` accounts and their clinic workspaces in the QA environments and writes those per-environment values to `.env`. It needs `<ENV>_SERVER_SECRET` (or `SERVER_SECRET`) for each environment, which also enables the throwaway accounts and clinics in `tests/fixtures/test-data.ts`. It also gives the personal account the synthetic device data in `utilities/seed-data.ts`, which `tests/personal/Personal-BasicsView.spec.ts` reads; to change that data, edit the module, bump its version and re-run the script.
 - Optional: `BROWSERSTACK_USERNAME` / `BROWSERSTACK_ACCESS_KEY` (for BrowserStack cloud testing)
 
 **Xray Integration (Optional):**

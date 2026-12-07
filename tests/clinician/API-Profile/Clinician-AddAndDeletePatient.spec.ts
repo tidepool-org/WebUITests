@@ -14,7 +14,8 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
     const workspaceId = workspace.replace(/[^a-zA-Z0-9]/g, ''); // Clean workspace name for IDs
     const patientName = `New Patient ${currentDate}`;
     const patientBirthdate = '01/01/2000';
-    const patientMRN = '123456789';
+    // Unique per run: clinics that enforce unique MRNs reject a repeated value.
+    const patientMRN = `${currentDate}`.slice(-12);
     const patientEmail = `webuiautomation+createdprofile${currentDate}@tidepool.org`; // must be lowercase to pass email validation
     const randomSeed = Math.random();
     const randomId = Math.floor(randomSeed * 10000);
@@ -23,7 +24,9 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
     const updateMRN = Array.from({ length: 15 }, () =>
       Math.floor(Math.random() * 10).toString(),
     ).join('');
-    const updateEmail = `webuiautomation+updatedprofile${randomId}@tidepool.org`; // must be lowercase to pass email validation
+    // Timestamp-based so it can't collide with an address a leftover patient already holds
+    // (a random 0-9999 suffix clashed ~1.4% of the time). Must be lowercase to pass validation.
+    const updateEmail = `webuiautomation+updatedprofile${currentDate}${randomId}@tidepool.org`;
 
     // API Test cases require this to capture network activity
     let api: ReturnType<typeof createNetworkHelper>;
@@ -40,13 +43,20 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
           TEST_TAGS.API_PROFILE,
         ]),
       },
-      async ({ page }, testInfo) => {
+      async ({ page, testData }, testInfo) => {
+        // Same budget as CI (playwright.config.ts). The flow runs ~55-63 s because searchForPatient
+        // and closeBringDataDialog use fixed sleeps, which exceeds the 60 s local default when
+        // tests run in parallel. Remove once those sleeps are replaced (roadmap, Phase 0 waits).
+        test.setTimeout(120_000);
         // Step 1: Log in to clinician account and setup network capture
         await test.step(
           'Given clinician has been logged in',
           async () => {
             api = createNetworkHelper(page);
             await api.startCapture();
+            // Delete the patient this test creates at teardown if the test doesn't remove it
+            // itself: on failure, and always in Member workspaces, which can't remove patients.
+            testData.trackPatientsCreatedBy(page);
             await test.clinician.setup(page);
           },
           {
@@ -121,9 +131,7 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
         await test.step(
           'Then the new patient should appear in the patient list',
           async () => {
-            await clinicianDashboardPage.searchForPatient(patientName);
-            const patientCell = clinicianDashboardPage.getPatientCellByName(patientName);
-            await expect(patientCell).toBeVisible();
+            await clinicianDashboardPage.expectPatientListed(patientName);
           },
           {
             detail:
@@ -249,9 +257,7 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
         await test.step(
           'Then the edited patient should appear in the patient list',
           async () => {
-            await clinicianDashboardPage.searchForPatient(updatedName);
-            const patientCell = clinicianDashboardPage.getPatientCellByName(updatedName);
-            await expect(patientCell).toBeVisible();
+            await clinicianDashboardPage.expectPatientListed(updatedName);
           },
           { detail: 'Confirm the patient now appears in the list under the updated name.' },
         );
@@ -329,9 +335,7 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
         await test.step(
           'Then the edited patient should appear in the patient list',
           async () => {
-            await clinicianDashboardPage.searchForPatient(updatedName);
-            const patientCell = clinicianDashboardPage.getPatientCellByName(updatedName);
-            await expect(patientCell).toBeVisible();
+            await clinicianDashboardPage.expectPatientListed(updatedName);
           },
           { detail: 'Confirm the patient still appears in the list under the updated name.' },
         );

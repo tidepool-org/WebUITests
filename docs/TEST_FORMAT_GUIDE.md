@@ -48,8 +48,8 @@ await test.step('Given/When/Then descriptive step name', async () => {
 ```typescript
 test('Test Name', async ({ page }) => {
   // Test-level variables (used across multiple steps)
-  let originalEmail = '';
-  const accountSettingsPage = new AccountSettingsPage(page);
+  let originalName = '';
+  const profile = new AccountProfilePage(page);
   
   await test.step('Step with local variables', async () => {
     // Step-level variables (only used within this step)
@@ -61,7 +61,7 @@ test('Test Name', async ({ page }) => {
   });
   
   await test.step('Step using test-level variable', async () => {
-    originalEmail = await accountSettingsPage.emailInput.inputValue();
+    originalName = await profile.fullNameInput.inputValue();
   });
 });
 ```
@@ -145,7 +145,7 @@ export default ComponentNamePage;
 page-objects/
 ├── LoginPage.ts                 # Core authentication
 ├── account/
-│   ├── AccountSettingsPage.ts   # Account management
+│   ├── AccountProfilePage.ts    # Account Settings (/profile)
 │   └── AccountNavigation.ts     # Account navigation
 ├── patient/
 │   ├── PatientDashboard.ts      # Patient-specific pages
@@ -158,15 +158,16 @@ page-objects/
 ### Usage in Tests
 
 ```typescript
-import { AccountSettingsPage } from '../../../page-objects/account/AccountSettingsPage';
+import { AccountProfilePage } from '@pom/account/AccountProfilePage';
 
 // Initialize page object
-const accountSettingsPage = new AccountSettingsPage(page);
+const profile = new AccountProfilePage(page);
 
 // Use semantic element references
-await accountSettingsPage.emailInput.fill('new-email@example.com');
-await accountSettingsPage.saveButton.click();
-await accountSettingsPage.saveConfirm.waitFor({ state: 'visible' });
+await profile.openEditDialog();
+await profile.fullNameInput.fill('New Name');
+await profile.saveChangesButton.click();
+await expect(profile.savedToast).toBeVisible();
 ```
 
 ---
@@ -416,19 +417,19 @@ await nav.pages.Profile.verifyElement.waitFor({ state: 'visible' });
 Here's a complete test demonstrating all patterns:
 
 ```typescript
-import { test } from '../../fixtures/base';
+import { expect, test } from '../../fixtures/base';
 import { test as patientTest } from '../../fixtures/patient-helpers';
 import { test as accountTest } from '../../fixtures/account-helpers';
 import { createNetworkHelper } from '../../fixtures/network-helpers';
 import { TEST_TAGS, createValidatedTags } from '../../fixtures/test-tags';
-import { AccountSettingsPage } from '../../../page-objects/account/AccountSettingsPage';
+import { AccountProfilePage } from '../../../page-objects/account/AccountProfilePage';
 
-test.describe('Account Settings - Personal - Edit Email', () => {
+test.describe('Account Settings - Personal - Edit Full Name', () => {
   // Test-level variables for network helpers
   let api: ReturnType<typeof createNetworkHelper>;
 
   test(
-    'Account Settings - Personal - Edit Email',
+    'Account Settings - Personal - Edit Full Name',
     {
       tag: createValidatedTags([
         TEST_TAGS.PATIENT,
@@ -441,8 +442,8 @@ test.describe('Account Settings - Personal - Edit Email', () => {
     },
     async ({ page }) => {
       // Test-level variables for cross-step usage
-      const accountSettingsPage = new AccountSettingsPage(page);
-      let originalEmail = '';
+      const profile = new AccountProfilePage(page);
+      const newName = `Personal User ${Date.now()}`;
 
       // Step 1: Setup and authentication
       await test.step('Given personal account has been logged in', async () => {
@@ -465,25 +466,25 @@ test.describe('Account Settings - Personal - Edit Email', () => {
         },
       );
 
-      // Step 4: UI interaction with variable capture
-      await test.step('When user updates the email field', async () => {
-        originalEmail = await accountSettingsPage.emailInput.inputValue();
-        await accountSettingsPage.emailInput.fill('qa+TempPersonalEdit@tidepool.org');
+      // Step 4: UI interaction
+      await test.step('When user changes their name in Edit Personal Details', async () => {
+        await profile.openEditDialog();
+        await profile.fullNameInput.fill(newName);
       });
 
       // Step 5: User action
-      await test.step('When user taps the save button', async () => {
-        await accountSettingsPage.saveButton.click();
+      await test.step('When user clicks Save Changes', async () => {
+        await profile.saveChangesButton.click();
       });
 
-      // Step 6: UI verification  
-      await test.step('Then the save changes message displays', async () => {
-        await accountSettingsPage.saveConfirm.waitFor({ state: 'visible', timeout: 5000 });
+      // Step 6: UI verification
+      await test.step('Then the save confirmation displays', async () => {
+        await expect(profile.savedToast).toBeVisible();
       });
 
       // Step 7: API validation with custom logic
       await (test as any).stepNoScreenshot(
-        'Then PUT request is validated and email is set to new value',
+        'Then PUT request is validated and the name is set to the new value',
         async () => {
           await api.validateEndpointResponse('profile-metadata-put');
           
@@ -493,8 +494,8 @@ test.describe('Account Settings - Personal - Edit Email', () => {
             .find((req: any) => req.method === 'PUT' && req.url.includes('/profile'));
             
           if (!putCapture) throw new Error('No PUT /profile request captured');
-          if (!putCapture.requestBody?.email) {
-            throw new Error('PUT request missing email field');
+          if (putCapture.requestBody?.fullName !== newName) {
+            throw new Error(`PUT request set fullName to ${putCapture.requestBody?.fullName}`);
           }
         },
       );
@@ -768,7 +769,7 @@ import { TEST_TAGS, createValidatedTags } from '../../fixtures/test-tags';
 import { test } from '../../fixtures/base';
 import { test as accountTest } from '../../fixtures/account-helpers';
 import { TEST_TAGS, createValidatedTags } from '../../fixtures/test-tags';
-import { AccountSettingsPage } from '@pom/account/AccountSettingsPage';
+import { AccountProfilePage } from '@pom/account/AccountProfilePage';
 ```
 
 **API Testing (add to any test type):**

@@ -29,11 +29,13 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
           TEST_TAGS.REGRESSION,
         ]),
       },
-      async ({ page }) => {
+      async ({ page, testData }) => {
         // Step 1: Log in to clinician account
         await test.step(
           'Given clinician has been logged in',
           async () => {
+            // Patients A and B are created through the UI; teardown deletes them.
+            testData.trackPatientsCreatedBy(page);
             await test.clinician.setup(page);
           },
           {

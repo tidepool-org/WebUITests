@@ -2,6 +2,8 @@ import * as fs from 'node:fs';
 import { WorkspaceKey } from '@pom/clinician/ClinicianNavigation';
 import { test, ALL_WORKSPACE_KEYS } from '../../fixtures/clinic-helpers';
 import { createNetworkHelper } from '../../fixtures/network-helpers';
+import { TEST_PATIENT_PREFIX } from '../../fixtures/test-data';
+import type { CustodialPatient } from '../../../utilities/tidepool-api';
 import { TEST_TAGS, createValidatedTags } from '../../fixtures/test-tags';
 import { ProfilePage } from '../../../page-objects/patient/ProfilePage';
 import ClinicianDashboardPage from '../../../page-objects/clinician/ClinicianDashboardPage';
@@ -9,17 +11,15 @@ import ClinicianDashboardPage from '../../../page-objects/clinician/ClinicianDas
 ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
   test.describe('Custodial patients are allowed access and modification of profile details', () => {
     // Define the patient search term
-    const CUSTODIAL_PATIENT_SEARCH = 'Custodial Patient';
-
-    const updatedName = `Custodial Patient Updated ${Math.floor(
-      Math.random() * 10000,
-    )}-${workspace}`;
+    const updatedName = `${TEST_PATIENT_PREFIX} Custodial Updated ${Date.now()}-${workspace}`;
     const updateBirthYear = 1990 + Math.floor(Math.random() * 30);
     const updateBirthDate = `05/20/${updateBirthYear}`;
     const updateMRN = Array.from({ length: 15 }, () =>
       Math.floor(Math.random() * 10).toString(),
     ).join('');
-    const updateEmail = `webuiautomation+updatedprofile${Math.floor(Math.random() * 10000)}@tidepool.org`; // must be lowercase to pass email validation
+    // Timestamp-based so it can't collide with an address a leftover patient already holds.
+    // Must be lowercase to pass email validation.
+    const updateEmail = `webuiautomation+updatedprofile${Date.now()}${Math.floor(Math.random() * 1000)}@tidepool.org`;
 
     // API Test cases require this to capture network activity
     let api: ReturnType<typeof createNetworkHelper>;
@@ -36,8 +36,21 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
           TEST_TAGS.API_PROFILE,
         ]),
       },
-      async ({ page }, testInfo) => {
+      async ({ page, testData }, testInfo) => {
+        let patient: CustodialPatient;
+
         // Step 1: Log in to clinician account and setup network capture
+        await test.step(
+          `Given a new custodial patient exists in workspace ${workspace}`,
+          async () => {
+            patient = await testData.createCustodialPatient(workspace);
+          },
+          {
+            detail:
+              'Create a uniquely named custodial patient in the workspace through the clinic API. It is deleted when the test ends.',
+          },
+        );
+
         await test.step(
           'Given clinician has been logged in',
           async () => {
@@ -64,11 +77,11 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
         await test.step(
           'And user accesses a custodial patient summary',
           async () => {
-            await test.clinician.findAndAccessPatientByPartialName(CUSTODIAL_PATIENT_SEARCH, page);
+            await new ClinicianDashboardPage(page).openPatientByName(patient.fullName);
           },
           {
             detail:
-              'Search the patient list for the custodial patient and open their summary view.',
+              'Search the patient list for the patient by exact name and open their data view.',
           },
         );
 
@@ -148,11 +161,11 @@ ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
         await test.step(
           'And user accesses a custodial patient summary',
           async () => {
-            await test.clinician.findAndAccessPatientByPartialName(CUSTODIAL_PATIENT_SEARCH, page);
+            await new ClinicianDashboardPage(page).openPatientByName(updatedName);
           },
           {
             detail:
-              'Search the patient list for the custodial patient and open their summary view.',
+              'Search the patient list for the patient by exact name and open their data view.',
           },
         );
 

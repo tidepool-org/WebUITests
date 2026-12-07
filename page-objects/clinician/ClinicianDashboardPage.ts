@@ -1,4 +1,4 @@
-import { Locator, Page } from '@playwright/test';
+import { Locator, Page, expect } from '@playwright/test';
 
 class ClinicianDashboardPage {
   page: Page;
@@ -104,10 +104,23 @@ class ClinicianDashboardPage {
   ): Promise<void> {
     await this.addNewPatientButton.click();
     await this.addPatientDialog.waitFor({ state: 'visible' });
-    await this.addPatientDialog_fullNameInput.fill(name);
-    await this.addPatientDialog_birthdateInput.fill(birthdate);
-    await this.addPatientDialog_mrnInput.fill(mrn);
-    await this.addPatientDialog_emailInput.fill(email);
+    await this.fillAndConfirm(this.addPatientDialog_fullNameInput, name);
+    await this.fillAndConfirm(this.addPatientDialog_birthdateInput, birthdate);
+    // The form capitalises the MRN as it is typed (blip PatientForm.js).
+    await this.fillAndConfirm(this.addPatientDialog_mrnInput, mrn, mrn.toUpperCase());
+    await this.fillAndConfirm(this.addPatientDialog_emailInput, email);
+  }
+
+  /**
+   * Fill an input and confirm the value stuck, refilling until it does. The masked birthdate
+   * field sometimes drops what was typed while the dialog is still settling, which left
+   * "Add Patient" disabled. `shown` is the value the field displays, if it reformats input.
+   */
+  private async fillAndConfirm(input: Locator, value: string, shown = value): Promise<void> {
+    await expect(async () => {
+      await input.fill(value);
+      await expect(input).toHaveValue(shown, { timeout: 1_000 });
+    }, `input to keep the value "${shown}"`).toPass({ timeout: 10_000 });
   }
 
   /**
@@ -146,7 +159,9 @@ class ClinicianDashboardPage {
    */
   async searchForPatient(name: string): Promise<void> {
     // Use the "Clear Search" button if visible — it reliably resets the input and React state
-    const clearButton = this.page.getByRole('button', { name: 'Clear Search' });
+    // A search with no results shows two "Clear Search" buttons (the results bar and the
+    // empty-state message); either clears the search.
+    const clearButton = this.page.getByRole('button', { name: 'Clear Search' }).first();
     if (await clearButton.isVisible({ timeout: 500 })) {
       await clearButton.click();
       await this.page.waitForTimeout(500);
@@ -196,6 +211,34 @@ class ClinicianDashboardPage {
     await this.patientOptionsButton.click();
     // Small wait for screenshot
     await this.page.waitForTimeout(500);
+  }
+
+  /**
+   * Assert that a patient appears in the patient list, repeating the search until it does.
+   * The clinic's patient list can lag behind a create or rename, so a single search can miss
+   * a patient that is about to appear.
+   * @param name - The patient's name (or a unique part of it).
+   * @param timeout - How long to keep searching, in ms.
+   */
+  async expectPatientListed(name: string, timeout = 30_000): Promise<void> {
+    await expect(async () => {
+      await this.searchForPatient(name);
+      await expect(this.getPatientCellByName(name)).toBeVisible({ timeout: 2_000 });
+    }, `patient "${name}" to appear in the patient list`).toPass({ timeout });
+  }
+
+  /**
+   * Search the patient list for a patient by their exact full name and open their data.
+   * Fails if no single row with that name appears; there is no fallback to another patient.
+   * Intended for uniquely named test-data patients (see tests/fixtures/test-data.ts).
+   * @param fullName - The patient's exact full name.
+   */
+  async openPatientByName(fullName: string): Promise<void> {
+    await this.searchInput.fill(fullName);
+    const row = this.patientListTable.getByRole('row').filter({ hasText: fullName });
+    await expect(row, `patient row for "${fullName}"`).toHaveCount(1);
+    await row.getByText(fullName, { exact: true }).click();
+    await this.page.waitForURL(/\/patients\/[^/]+\/data/);
   }
 
   async clickPatientCell(name: string): Promise<void> {

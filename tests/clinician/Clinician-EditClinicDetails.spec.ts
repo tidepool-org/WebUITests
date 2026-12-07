@@ -1,202 +1,193 @@
-import { expect } from '@fixtures/base';
-import { test, ALL_WORKSPACE_KEYS } from '@fixtures/clinic-helpers';
+import { expect, test } from '@fixtures/base';
 import { TEST_TAGS, createValidatedTags } from '@fixtures/test-tags';
 import WorkspaceSettingsPage from '@pom/clinician/WorkspaceSettingsPage';
+import WorkspacesPage from '@pom/clinician/WorkspacesPage';
 import ClinicCreationPage from '@pom/clinician/ClinicCreationPage';
+import type { Page } from '@playwright/test';
 
-import type { WorkspaceKey } from '@pom/clinician/ClinicianNavigation';
+// Requirement: DPFR-67 (Clinic Admin and Clinic Member roles, each with defined permissions).
+//
+// Only an admin can edit a clinic's details. blip shows the Edit button when the clinician is an
+// admin (app/pages/clinicadmin/clinicadmin.js, `isClinicAdmin`) and the plan plays no part, so one
+// admin test and one member test cover it; they used to run in all eight shared workspaces.
+//
+// The admin test edits a throwaway clinic, deleted when the test ends, instead of renaming the
+// shared workspaces and changing them back. The member test only reads Member Clinic (Base).
 
-ALL_WORKSPACE_KEYS.forEach((workspace: WorkspaceKey) => {
-  test.describe('Clinic admin given edit permissions to Workspace Details. Clinic Members have view only access', () => {
-    test(
-      `Clinician - Edit Clinic Details [${workspace}]`,
-      {
-        tag: createValidatedTags([TEST_TAGS.CLINICIAN, TEST_TAGS.UI, TEST_TAGS.MEDIUM]),
-      },
-      async ({ page }) => {
-        // Step 1: Log in to clinician account and setup network capture
-        await test.step(
-          'Given clinician has been logged in',
-          async () => {
-            await test.clinician.setup(page);
-          },
-          {
-            detail:
-              'Log in to Tidepool Web using the automated clinician account credentials stored in 1Password as "UI Auto Clinician".',
-          },
-        );
+const MEMBER_WORKSPACE = 'Member Clinic (Base)';
 
-        // Step 2: Navigate to currently tested workspace
-        await test.step(
-          `When user navigates to workspace ${workspace}`,
-          async () => {
-            await test.clinician.navigateToWorkspace(workspace, page);
-          },
-          { detail: `From the workspaces list, open the ${workspace} clinic workspace.` },
-        );
+/** Open a workspace from the workspace list, then its Workspace Settings page. */
+async function openWorkspaceSettings(page: Page, clinicName: string) {
+  const workspaces = new WorkspacesPage(page);
+  await workspaces.goto();
+  await workspaces.waitUntilLoaded();
+  await workspaces.visitClinic(clinicName);
+  await page.waitForURL(/\/clinic-workspace/);
+  await page.getByRole('button', { name: 'Workspace Settings' }).click();
+  const settings = new WorkspaceSettingsPage(page);
+  // The clinic's name proves the settings page has loaded with this clinic's details.
+  await expect(settings.clinicName).toHaveText(clinicName);
+  return settings;
+}
 
-        // Step 3: Navigate to workspace settings
-        await test.step(
-          'And user navigates to workspace settings',
-          async () => {
-            await test.clinician.navigateTo('WorkspaceSettings', page);
-          },
-          {
-            detail:
-              "Open the workspace's Settings page, where the clinic details are shown and edited.",
-          },
-        );
+test.describe('Clinic details: admins can edit them, members can only view them', () => {
+  test(
+    'Clinician - Edit Clinic Details [admin]',
+    {
+      tag: createValidatedTags([
+        TEST_TAGS.CLINICIAN,
+        TEST_TAGS.UI,
+        TEST_TAGS.API,
+        TEST_TAGS.MEDIUM,
+        TEST_TAGS.RELATED('DPFR-67'),
+      ]),
+    },
+    async ({ page, testData }) => {
+      let clinicId = '';
+      let clinicName = '';
+      let settings: WorkspaceSettingsPage;
+      const stamp = Date.now();
+      const edited = {
+        clinicName: '', // "<new clinic's name> Edited", set once the clinic exists
+        clinicType: 'Healthcare System',
+        state: 'Oregon',
+        address: `Street # ${stamp}`,
+        city: `City ${stamp}`,
+        zipCode: `Zip ${stamp}`,
+        website: `https://www.clinic-${stamp}.com`,
+      };
 
-        // Create workspace settings page
-        const workspaceSettings = new WorkspaceSettingsPage(page);
+      await test.step(
+        'Given the clinician is the admin of a new clinic',
+        async () => {
+          const clinic = await testData.createClinic();
+          clinicId = clinic.id;
+          clinicName = clinic.name;
+          edited.clinicName = `${clinicName} Edited`;
+        },
+        {
+          detail:
+            'Create a throwaway clinic through the API; the clinician who creates it is its admin. It is deleted when the test ends.',
+        },
+      );
 
-        // Step 4a: Workspace details view from by a member user does not have edit button
-        if (workspace.includes('Member')) {
-          await test.step(
-            'Then edit button is not present for Member users',
-            async () => {
-              await expect(workspaceSettings.editDetailsButton).toBeHidden();
-            },
-            {
-              detail:
-                'Confirm that no Edit Details button appears — member users have read-only access and cannot change clinic details.',
-            },
+      await test.step(
+        'When the clinician opens its Workspace Settings',
+        async () => {
+          settings = await openWorkspaceSettings(page, clinicName);
+        },
+        { detail: 'From the workspace list, open the new clinic, then Workspace Settings.' },
+      );
+
+      const form = new ClinicCreationPage(page);
+
+      await test.step(
+        'Then the Edit button is shown and opens the clinic details form',
+        async () => {
+          await expect(settings.editDetailsButton).toBeVisible();
+          await settings.editDetailsButton.click();
+          await expect(settings.editClinicModalTitle).toBeVisible();
+          await expect(form.clinicNameInput).toHaveValue(clinicName);
+        },
+        {
+          detail:
+            'Confirm the Edit Details button is visible, click it, and check the Edit Workspace Details form opens with the current name filled in.',
+        },
+      );
+
+      await test.step(
+        'When the clinician changes every field and saves',
+        async () => {
+          await form.fillClinicForm(edited);
+          await form.selectBloodGlucoseUnit('mmol/L');
+          const saved = page.waitForResponse(
+            response =>
+              response.request().method() === 'PUT' &&
+              response.url().endsWith(`/v1/clinics/${clinicId}`),
+            { timeout: 15_000 },
           );
-          return;
-        }
+          await settings.saveChangesButton.click();
+          expect((await saved).ok(), 'the clinic update request succeeds').toBe(true);
+          await expect(settings.editClinicModal).toBeHidden();
+        },
+        {
+          detail:
+            'Change the name, type, state, address, city, ZIP code and website, switch the glucose units to mmol/L, and click Save Changes. The save request must succeed and the form must close.',
+        },
+      );
 
-        // Step 4b: Workspace details view from admin user has edit button and it is clickable
-        await test.step(
-          'Then edit button is present and clickable for Admin users',
-          async () => {
-            await expect(workspaceSettings.editDetailsButton).toBeVisible();
-            await workspaceSettings.editDetailsButton.click();
-            await page.waitForTimeout(500);
-          },
-          {
-            detail:
-              'Confirm the Edit Details button is visible, then click it to open the editable clinic-details form.',
-          },
-        );
+      await test.step(
+        'Then the workspace settings show the new details',
+        async () => {
+          await expect(settings.clinicName).toHaveText(edited.clinicName);
+          await expect(settings.clinicType).toContainText(edited.clinicType);
+          await expect(settings.clinicAddress).toContainText(edited.address);
+          await expect(settings.clinicAddress).toContainText(edited.city);
+          await expect(settings.clinicAddress).toContainText('OR');
+          await expect(settings.clinicAddress).toContainText(edited.zipCode);
+          await expect(settings.clinicWebsite).toContainText(edited.website);
+          await expect(settings.clinicPreferredBloodGlucose).toContainText('mmol/L');
+        },
+        {
+          detail:
+            'Confirm the page shows the new name, type, address (including the state, OR), website and mmol/L units.',
+        },
+      );
 
-        // Create clinic creation page
-        const clinicCreation = new ClinicCreationPage(page);
-        // Define clinic details for compare and reset reasons
-        const currentClinicName = await clinicCreation.clinicNameInput.inputValue();
-        const currentDate = Date.now();
-        const newAddress = `Street # ${currentDate}`;
-        const newCity = `City ${currentDate}`;
-        const newZipCode = `Zip ${currentDate}`;
-        const newWebsite = `https://www.clinic-${currentDate}.com`;
+      await test.step(
+        'And the clinic record has the new details',
+        async () => {
+          const clinic = await testData.api.getClinic(clinicId);
+          expect(clinic).toMatchObject({
+            name: edited.clinicName,
+            clinicType: 'healthcare_system',
+            state: 'OR',
+            address: edited.address,
+            city: edited.city,
+            postalCode: edited.zipCode,
+            website: edited.website,
+            preferredBgUnits: 'mmol/L',
+          });
+        },
+        { detail: 'Read the clinic through the API and confirm every change was saved.' },
+      );
+    },
+  );
 
-        // Step 5: Edit all Workspace details fields
-        await test.step(
-          'When user edits all workspace details fields',
-          async () => {
-            await clinicCreation.fillClinicForm({
-              clinicName: `${currentClinicName} Edited`,
-              clinicType: 'Healthcare System',
-              state: 'Oregon',
-              address: newAddress,
-              city: newCity,
-              zipCode: newZipCode,
-              website: newWebsite,
-            });
-            await clinicCreation.mmolRadio.check({ force: true });
-          },
-          {
-            detail:
-              'Change every clinic-details field (name, type, state, address, city, ZIP, and website) to new values, and switch the preferred glucose units.',
-          },
-        );
+  test(
+    'Clinician - Clinic members cannot edit clinic details [member]',
+    {
+      tag: createValidatedTags([
+        TEST_TAGS.CLINICIAN,
+        TEST_TAGS.UI,
+        TEST_TAGS.MEDIUM,
+        TEST_TAGS.RELATED('DPFR-67'),
+      ]),
+    },
+    async ({ page }) => {
+      let settings: WorkspaceSettingsPage;
 
-        // Step 6: Save changes
-        await test.step(
-          'And user saves changes',
-          async () => {
-            await workspaceSettings.saveChangesButton.click();
-            await page.waitForTimeout(500);
-          },
-          { detail: 'Click Save Changes to submit the clinic-details form.' },
-        );
+      await test.step(
+        `Given the clinician opens the Workspace Settings of ${MEMBER_WORKSPACE}, where they are a member`,
+        async () => {
+          settings = await openWorkspaceSettings(page, MEMBER_WORKSPACE);
+        },
+        {
+          detail: `From the workspace list, open ${MEMBER_WORKSPACE}, then Workspace Settings. The page has loaded once it shows the clinic's name.`,
+        },
+      );
 
-        // Step 7: Confirm changes
-        await test.step(
-          'Then modal is dismissed and workspace details are updated',
-          async () => {
-            await workspaceSettings.waitForLoadState();
-            await expect(workspaceSettings.clinicName).toHaveText(`${currentClinicName} Edited`);
-            await expect(workspaceSettings.clinicType).toContainText('Healthcare System');
-            await expect(workspaceSettings.clinicAddress).toContainText(newAddress);
-            await expect(workspaceSettings.clinicAddress).toContainText('OR');
-            await expect(workspaceSettings.clinicAddress).toContainText(newCity);
-            await expect(workspaceSettings.clinicAddress).toContainText(newZipCode);
-            await expect(workspaceSettings.clinicWebsite).toContainText(newWebsite);
-            await expect(workspaceSettings.clinicPreferredBloodGlucose).toContainText('mmol/L');
-          },
-          {
-            detail:
-              'Confirm the edit dialog closes and the workspace settings now show the updated name, type, address, website, and preferred glucose units.',
-          },
-        );
-
-        // Step 8: Click edit details button
-        await test.step(
-          'When user clicks edit details button',
-          async () => {
-            await workspaceSettings.editDetailsButton.click();
-            await page.waitForTimeout(500);
-          },
-          {
-            detail: 'Click Edit Details again to re-open the form so the changes can be reverted.',
-          },
-        );
-
-        // Step 9: Return clinic details to default values for navigation reasons/reset
-        await test.step(
-          'And user resets Workspace details fields',
-          async () => {
-            await clinicCreation.fillClinicForm({
-              clinicName: currentClinicName,
-            });
-            await clinicCreation.mgdlRadio.check({ force: true });
-          },
-          {
-            detail:
-              'Change the clinic name back to its original value and switch the glucose units back, restoring the workspace baseline.',
-          },
-        );
-
-        // Step 10: Save changes
-        await test.step(
-          'And user saves changes',
-          async () => {
-            await workspaceSettings.saveChangesButton.click();
-            await page.waitForTimeout(500);
-          },
-          { detail: 'Click Save Changes to submit the clinic-details form.' },
-        );
-
-        // Step 11: Confirm reset to previous state
-        await test.step(
-          'Then modal is dismissed and workspace details return to default state',
-          async () => {
-            await workspaceSettings.waitForLoadState();
-            await expect(workspaceSettings.clinicName).toHaveText(currentClinicName);
-            await expect(workspaceSettings.clinicType).toContainText('Provider Practice');
-            await expect(workspaceSettings.clinicAddress).toContainText('123 Test Street');
-            await expect(workspaceSettings.clinicAddress).toContainText('CA');
-            await expect(workspaceSettings.clinicAddress).toContainText('Test City');
-            await expect(workspaceSettings.clinicAddress).toContainText('12345');
-            await expect(workspaceSettings.clinicWebsite).toContainText(newWebsite);
-            await expect(workspaceSettings.clinicPreferredBloodGlucose).toContainText('mg/dL');
-          },
-          {
-            detail:
-              'Confirm the dialog closes and the workspace details show their original default values again.',
-          },
-        );
-      },
-    );
-  });
+      await test.step(
+        'Then there is no Edit button',
+        async () => {
+          await expect(settings.clinicAddress).toBeVisible();
+          await expect(settings.editDetailsButton).toHaveCount(0);
+        },
+        {
+          detail:
+            'Confirm the clinic details are shown and no Edit Details button is present: members have read-only access.',
+        },
+      );
+    },
+  );
 });

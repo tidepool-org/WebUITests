@@ -41,8 +41,8 @@ export default class AccountNav {
         link: page
           .locator('#navigationMenu button.navigation-menu-option')
           .filter({ hasText: 'Account Settings' }),
-        verifyURL: 'account',
-        verifyElement: page.locator('.profile-subnav-title').getByText('Account'), // Target the specific Account title element
+        verifyURL: 'profile',
+        verifyElement: page.getByRole('button', { name: 'Edit Personal Details' }),
       },
       ManageWorkspaces: {
         name: 'ManageWorkspaces',

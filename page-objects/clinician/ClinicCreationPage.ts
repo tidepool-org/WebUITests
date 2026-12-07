@@ -1,4 +1,4 @@
-import { Locator, Page } from '@playwright/test';
+import { expect, Locator, Page } from '@playwright/test';
 
 export default class ClinicCreationPage {
   page: Page;
@@ -126,15 +126,17 @@ export default class ClinicCreationPage {
   }
 
   /**
-   * Select blood glucose units
+   * Select blood glucose units, and confirm the choice took. The radio inputs are visually hidden
+   * behind an icon, so clicking or force-checking the input itself can leave it unchanged; click
+   * the option's label instead.
    * @param unit - "mg/dL" or "mmol/L"
    */
   async selectBloodGlucoseUnit(unit: 'mg/dL' | 'mmol/L'): Promise<void> {
-    if (unit === 'mg/dL') {
-      await this.mgdlRadio.check();
-    } else {
-      await this.mmolRadio.check();
-    }
+    await this.page
+      .getByRole('radiogroup', { name: 'Preferred blood glucose units' })
+      .getByText(unit, { exact: true })
+      .click();
+    await expect(unit === 'mg/dL' ? this.mgdlRadio : this.mmolRadio).toBeChecked();
   }
 
   /**
