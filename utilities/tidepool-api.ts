@@ -69,6 +69,15 @@ export type Datum = Record<string, unknown> & { type: string; time: string };
 
 export type Permission = 'custodian' | 'view' | 'upload' | 'note';
 
+/** A data set as `GET /v1/users/{id}/data_sets` lists it. */
+export interface DataSet extends Record<string, unknown> {
+  id?: string;
+  uploadId?: string;
+  dataState?: string;
+  state?: string;
+  client?: { name?: string; version?: string; private?: Record<string, unknown> };
+}
+
 const UPLOAD_CHUNK_SIZE = 1000;
 const CLIENT_NAME = 'org.tidepool.webuitests';
 const CLIENT_VERSION = '0.1.0';
@@ -450,6 +459,24 @@ export class TidepoolApi {
     }
     await this.call('PUT', `/v1/datasets/${dataSetId}`, { data: { dataState: 'closed' } });
     return dataSetId;
+  }
+
+  /** The user's data sets (upload records), newest first. */
+  async listDataSets(userId: string): Promise<DataSet[]> {
+    const { body } = await this.call<DataSet[]>('GET', `/v1/users/${userId}/data_sets?size=1000`);
+    return body ?? [];
+  }
+
+  /** All of the user's data with `time` from `startDate` to `endDate` (ISO 8601). */
+  async getData(userId: string, startDate: string, endDate: string): Promise<Datum[]> {
+    const query = new URLSearchParams({ startDate, endDate });
+    const { body } = await this.call<Datum[]>('GET', `/data/${userId}?${query}`);
+    return body ?? [];
+  }
+
+  /** Delete a data set and all of its data. */
+  async deleteDataSet(dataSetId: string): Promise<void> {
+    await this.call('DELETE', `/v1/datasets/${dataSetId}`, { expected: [200, 204] });
   }
 
   /** A user by email or id (`GET /auth/user/{emailOrId}`), or undefined if there is none. */

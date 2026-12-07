@@ -17,7 +17,9 @@
  *   member of the four "Member Clinic (...)" workspaces. Each clinic's plan matches its name.
  * - CLINIC_OWNER: clinician, admin of the four Member clinics. Only here so the main clinician can
  *   be a member somewhere; no test signs in as it.
- * - PERSONAL: a personal account with a profile and no data yet.
+ * - PERSONAL: a personal account with a profile and the synthetic device data in
+ *   utilities/seed-data.ts. Any other data set on it is deleted, and an older version of the seed
+ *   is replaced, so the specs that read its numbers see only that data.
  * - CLAIMED: added to Admin Clinic (Base) as the custodial patient "Claimed Patient", then claimed,
  *   then shared with SHARED (view and notes).
  * - SHARED: an account with no diabetes profile that the claimed account shares its data with.
@@ -28,7 +30,8 @@ import path from 'node:path';
 import { chromium, type Browser } from '@playwright/test';
 import { URL_MAP } from '../utilities/env';
 import firstSignIn from '../utilities/first-sign-in';
-import { TidepoolApi } from '../utilities/tidepool-api';
+import { SEED_CLIENT_NAME, TANDEM_SEED } from '../utilities/seed-data';
+import { TidepoolApi, type DataSet } from '../utilities/tidepool-api';
 
 const ENV_FILE = path.resolve(__dirname, '..', '.env');
 const ENV_HEADER = '# Static test accounts, written by scripts/provision-test-accounts.ts';
@@ -347,6 +350,52 @@ async function pruneDeletedShares(ctx: EnvContext, shared: TidepoolApi) {
 
 // ---------- main ----------
 
+// ---------- personal account data ----------
+
+/**
+ * Give the personal account the current seed data set and no other data. Neither listing a data
+ * set nor fetching it says whether it was closed, so a seed data set only counts as current once
+ * it holds every record; one cut short by a failed run is replaced.
+ */
+async function ensureSeedData(ctx: EnvContext, personal: TidepoolApi) {
+  const seed = TANDEM_SEED;
+  const sets = await personal.listDataSets(personal.userId);
+  const candidate = sets.find(
+    set =>
+      set.client?.name === SEED_CLIENT_NAME &&
+      set.client?.version === seed.version &&
+      set.client?.private?.dataset === seed.name,
+  );
+  let keep: DataSet | undefined;
+  if (candidate) {
+    const margin = 60_000;
+    const stored = await personal.getData(
+      personal.userId,
+      new Date(Date.parse(seed.range.start) - margin).toISOString(),
+      new Date(Date.parse(seed.range.end) + margin).toISOString(),
+    );
+    const records = stored.filter(
+      d => d.uploadId === candidate.uploadId && d.type !== 'upload',
+    ).length;
+    if (records === seed.datums.length) keep = candidate;
+    else
+      ctx.log(
+        `  PERSONAL: ${seed.name} ${seed.version} holds ${records} of ${seed.datums.length} records`,
+      );
+  }
+  for (const set of sets.filter(s => s !== keep)) {
+    const id = set.uploadId ?? set.id;
+    if (!id) throw new Error(`A data set on PERSONAL has no id: ${JSON.stringify(set)}`);
+    await personal.deleteDataSet(id);
+    ctx.log(`  PERSONAL: deleted data set ${id} (${set.client?.name} ${set.client?.version})`);
+  }
+  if (keep) return;
+  const id = await personal.uploadData(personal.userId, seed.datums, seed.uploadRecord);
+  ctx.log(
+    `  PERSONAL: uploaded ${seed.name} ${seed.version} (${seed.datums.length} records) as ${id}`,
+  );
+}
+
 async function provision(name: QaEnv, browser: Browser) {
   const log = (message: string) => console.log(`[${name}] ${message}`);
   const secret = getEnvValue(`${name.toUpperCase()}_SERVER_SECRET`);
@@ -365,6 +414,9 @@ async function provision(name: QaEnv, browser: Browser) {
     const personal = await ensureAccount(ctx, 'PERSONAL');
     const shared = await ensureAccount(ctx, 'SHARED');
     sessions.push(clinician, owner, personal, shared);
+
+    log('personal account data');
+    await ensureSeedData(ctx, personal);
 
     log('workspaces');
     const adminClinics: Record<string, string> = {};

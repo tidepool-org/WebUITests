@@ -128,20 +128,29 @@ Reference material:
     | --- | --- | --- |
     | CLINICIAN | `webuiautomation+uiauto-clinicadmin@tidepool.org` | Admin of Admin Clinic (Base, Essential, Professional, Enterprise); member of the four Member clinics. Each plan matches its name. |
     | CLINIC_OWNER | `webuiautomation+uiauto-clinicowner@tidepool.org` | Admin of the four Member clinics. Replaces `scott+uiauto-clinicadmin2@`. No test signs in as it. |
-    | PERSONAL | `webuiautomation+uiauto-personal@tidepool.org` | Profile only; no data yet. |
+    | PERSONAL | `webuiautomation+uiauto-personal@tidepool.org` | Profile, and 14 days of synthetic Tandem pump and CGM data (`utilities/seed-data.ts`). |
     | CLAIMED | `webuiautomation+uiauto-claimed@tidepool.org` | "Claimed Patient" in Admin Clinic (Base), claimed, sharing view and notes with SHARED. |
     | SHARED | `webuiautomation+uiauto-sharedmember@tidepool.org` | No diabetes profile; sees CLAIMED's data. |
 
-    - **qa2 and qa3 share user accounts:** same users and passwords, but separate clinics, profiles and shares. So each role has one password in every environment, and on qa3 the claimed account joins Admin Clinic (Base) through the clinic's share code.
+    - **qa2 and qa3 share user accounts:** same users and passwords, but separate clinics, profiles, shares and device data. So each role has one password in every environment, and on qa3 the claimed account joins Admin Clinic (Base) through the clinic's share code.
     - **Still on the old accounts:** CI, until CircleCI has the new values, either per environment (`QA2_CLINICIAN_USERNAME`, …) or unprefixed. The `qa+uiauto-*` accounts are untouched, so CI keeps working meanwhile.
     - Claimed-EditEmail still sends to `qa+ClaimedEmailEdit@tidepool.org`. Moving it needs the webuiautomation mailbox's IMAP app password.
-    - The personal account has no data, so Patient-DisplayFunctionality, already failing, still fails until it moves to seeded data.
+    - The personal account holds the seed data since 2026-12-07 (see Simple seeded data below).
   - **Parallel editing: more accounts, not serial runs.** A serial project doesn't stop overlap: CI splits tests across 4 machines running at the same time, and separate pipelines can run at once. It also gets slower as tests are added. Instead:
     - **Personal:** create a fresh account per worker or test through the API (`POST /auth/user`, then profile and terms), and delete it at teardown with `DELETE /auth/user/{id}` and its password.
     - **Claimed:** ~~keep a small pool, one per parallel slot~~. Not needed: claimed accounts can be created per test through the API (`createClaimedAccount`, 2026-12-06).
     - **Shared member and clinician:** one static account each per environment. Clinicians can't be deleted, and clinics and patients are already throwaway.
   - Since the email is the login, migrating meant creating new `webuiautomation+` accounts (done; see the table above). Credentials stay in CI and `.env` secrets, never in the repo.
 - [ ] **Simple seeded data.**
+  - **Done 2026-12-07: the personal account's data set.** `utilities/seed-data.ts` generates it; `npm run provision-accounts` uploads it, once per environment, outside the test run.
+    - **What it is:** one Tandem t:slim X2 upload (pump, its CGM, and BG values entered on the pump) covering 2026-01-05 to 2026-01-18 in America/New_York. 4,155 records, about 650 KB, uploaded in seconds.
+    - **Designed numbers:** time in range 1 / 4 / 70 / 20 / 5 %, readings in range 2 / 6 / 70 / 16 / 6 % of 50 readings, 12 U basal and 18 U bolus a day (40 / 60 %), cannula fills every 2 days and tubing fills every 3 days. The module works out `expected` from its own records with viz's rules and refuses to build if that differs from the design. Specs import `expected` instead of typing numbers in.
+    - **Fixed dates, not "ending now":** Basics covers the 14 days that end with the latest datum, so dated data keeps working, and fixed dates keep every expected date stable.
+    - **Replacing it:** the upload record carries `client.name` `org.tidepool.webuitests.seed`, the data set's name and a version. Provisioning keeps the current version only if it holds every record (the data set APIs don't say whether a data set was closed), and deletes every other data set on the account. Change the data, bump the version, re-run provisioning.
+    - **Found while building it:**
+      - viz drops a BG reading with the same value as a CGM reading less than a second away, as a copy of it (DPFR-272). Readings copied from the CGM curve at the same timestamp all vanished, so they are entered 2 minutes later.
+      - Only Tandem offers the site-change sources "Cannula Fill" and "Tubing Fill" (Animas and Medtronic name them differently; other pumps get no choice). Basics reads the manufacturer from the upload's `deviceManufacturers`, so no pump settings record is needed.
+      - A deleted data set's upload record still comes back from `GET /data/{userId}`, with `deletedTime` set (as the decisions log expected). Its data points are gone.
   - **This repo is public for now.** Commit only synthetic data, or data whose source has agreed to it.
     - The DiaDataApp Loop patient (tobias) comes from an internal employee who has agreed, so it can be used.
     - Donated datasets and other data taken from Mongo must not be committed while the repo is public, because the donation contract doesn't cover public release. Either make the repo private first, which needs a GitHub org owner, or keep that data in a private store and fetch it when seeding.
@@ -149,7 +158,7 @@ Reference material:
     1. Create an upload record with `POST /v1/users/{userId}/datasets`.
     2. Send the data with `POST /v1/datasets/{id}/data`, in chunks of up to 1000 datums.
     3. Close the data set with `PUT /v1/datasets/{id}` and `{"dataState":"closed"}`.
-  - **Timestamps.** Shift them by whole days so readings keep their time of day, and so the data ends "now".
+  - **Timestamps.** For real data, shift them by whole days so readings keep their time of day, and so the data ends "now". The static personal account's synthetic data uses fixed dates instead (see above).
   - **Copies.** When the same data is uploaded more than once, rewrite the ids, as DiaDataApp does.
   - **Start small.** A synthetic generator covering upload, CGM, SMBG, basal, bolus and wizard data is enough for device-specific stats. Later, swap in real per-device snippets from Mongo, such as a Tandem bolus or a Dexcom G6 reading.
   - **Loop data.** The web app fetches only dosing decisions whose reason is `normalBolus`, `simpleBolus`, `watchBolus` or `oneButtonBolus` (blip `app/redux/actions/async.js:1049-1050`).
@@ -171,7 +180,14 @@ Reference material:
   - A clinic admin can change `country`, which switches between US Base and International Base.
   - New clinics always start at tier0100.
 - [ ] **DPFR tags** on every existing spec, following convention 1.
-- [ ] **Patient-DisplayFunctionality (TBD).**
+- [x] **Patient-DisplayFunctionality.** Rebuilt 2026-12-07 as `tests/personal/Personal-BasicsView.spec.ts` on the seed data, and the old spec deleted. Five tests, all asserting values from `TANDEM_SEED.expected`, none using screenshots:
+  - Basics opens on the 14 days ending at the latest data, with the sections in order (DPFR-206, 216, 218).
+  - BG readings and Insulin: pointing at the last day shows its date and count, and clicking it opens Daily on that date (DPFR-221, 222).
+  - Site changes: Cannula Fill and Tubing Fill each mark their own days with the right "days since", and the choice is saved to the patient's settings; cleanup puts Cannula Fill back (DPFR-394, which is about Daily; no Basics requirement covers the Site Changes calendar).
+  - Statistics: CGM is the default source; every Time In Range, insulin and (after switching to BGM) Readings In Range bar shows its designed value (DPFR-245, 249, 273, 279, 280, 291, 292).
+  - Passes 5 of 5 on qa1 to qa5, and the personal project 7 of 7 on qa2. A sabotaged expected value fails at its own step.
+  - qa3 runs an older blip build: pointing at a range bar changes the title but doesn't add the bar's limits, which newer builds do. The test checks the range legend instead, which both builds show.
+  - The 2026-12-05 triage below is kept for the record.
   - Run it and sort its failures.
   - Then decide: tag and fix it, merge the useful parts into another spec, or delete it.
   - **Triaged 2026-12-05: all 5 tests fail on qa2.** Causes:
@@ -230,6 +246,8 @@ Sharing invites, forgot password and the account-claim flow, all through the IMA
   - Deleting an upload (`DELETE /v1/datasets/{id}`) permanently removes its data points and keeps only the upload record, marked deleted.
   - Deleting selected data points, and archiving overlapping data when it is uploaded again, keeps the old points marked `_active: false`. Read APIs never return them.
 
+- **2026-12-07.** Static test data is generated, not taken from real people: it keeps each data set small and its numbers known in advance. Real device data is kept for checks that need a specific device's own annotations or sidebar statistics.
+
 ## Open questions
 
 - **LaunchDarkly setup for QA.**
@@ -239,4 +257,4 @@ Sharing invites, forgot password and the account-claim flow, all through the IMA
   - These need someone with access to the LD dashboard.
 - **Tier codes on QA clinics.** Which sub-tier codes exist on the QA clinics, and who or what tool sets `tier` (it's backend-only)? From that, choose the fixed tier clinics. The candidates are one per distinct bundle: tier0100, 0200, 0201, 0300, 0301, 0302 and 0400.
 - **Possible bug to verify on qa2:** the UI offers the patient-list export to admins on tier0201, 0202, 0301, 0302 and 0303, but the backend allows it only for tier0200, 0300 and 0400. Those admins would get a 403.
-- **Seed data source.** Which repo is the starting point for generating simple data: `TidepoolApi` (data models), `qa-api-uploader-helper` (upload tooling) or another one?
+- ~~**Seed data source.**~~ Answered 2026-12-07: generate it in this repo, using the `TidepoolApi` data models, DiaDataApp's upload sequence and platform's validation as references.
